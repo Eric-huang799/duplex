@@ -89,6 +89,17 @@ export const toolDefs: ToolDef[] = [
     }
   },
   {
+    name: 'read_value',
+    description:
+      'Read the live value of an input or textarea, or the rendered text of a contenteditable field. Password values are unavailable. If nextOffset is returned, repeat with that offset to read the remainder.',
+    input: {
+      target: z.string().describe(REF_TARGET_DESC),
+      offset: z.number().int().min(0).optional().describe('Starting offset from the previous result'),
+      limit: z.number().int().min(1).max(4000).optional().describe('Maximum characters to return (default 1000)'),
+      tabId: z.number().optional()
+    }
+  },
+  {
     name: 'screenshot',
     description:
       'Take a PNG screenshot of the current tab. Returns an image (for vision-capable models).',

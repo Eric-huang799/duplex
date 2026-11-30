@@ -2,7 +2,8 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   MirrorAnnotationEvent,
   MirrorEvent,
-  MirrorSessionInfoEvent
+  MirrorSessionInfoEvent,
+  AgentTask
 } from '../../../shared/protocol'
 import type { LocalMessage } from '../App'
 import { ToolCard } from './ToolCard'
@@ -196,7 +197,18 @@ export function SidePanel({
   const [addErr, setAddErr] = useState('')
   const [addBusy, setAddBusy] = useState(false)
   const [dismissedAgentSessionErrTs, setDismissedAgentSessionErrTs] = useState<number | null>(null)
+  const [tasks, setTasks] = useState<AgentTask[]>([])
   const composerRef = useRef<HTMLTextAreaElement>(null)
+
+  useEffect(() => {
+    let current = true
+    const unsubscribe = window.cobrowse.onAgentTasks((tasks) => {
+      current = false
+      setTasks(tasks)
+    })
+    void window.cobrowse.agentTasks().then((tasks) => { if (current) setTasks(tasks) })
+    return () => { current = false; unsubscribe() }
+  }, [])
 
   // 划词即问：把选中的文字以引用块的形式追加到草稿开头，光标留在输入框，
   // 让用户补一句自己的问题再发送（不替他做决定）。
@@ -1191,6 +1203,21 @@ export function SidePanel({
       )}
 
 
+      {isAgent && tasks.length > 0 && (
+        <ul className="agent-task-list" aria-label={t('panel.tasks')}>
+          {tasks.map(task => (
+            <li key={`${task.backgroundSessionId ?? 'main'}:${task.id}`}>
+              <span title={task.text}>
+                {task.backgroundSessionId && `${t('panel.taskBackground')} · `}
+                {t(task.running ? 'panel.taskRunning' : task.paused ? 'panel.taskPaused' : 'panel.taskQueued')} · {task.text}
+              </span>
+              <button type="button" className="send-btn" onClick={() => void window.cobrowse.agentPauseTask(task.id, !task.paused, task.backgroundSessionId)}>
+                {t(task.paused ? 'panel.resumeTask' : 'panel.pauseTask')}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="composer">
         <textarea
           ref={composerRef}

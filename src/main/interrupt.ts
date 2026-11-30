@@ -8,16 +8,26 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
 
-const als = new AsyncLocalStorage<AbortController>()
-const active = new Map<AbortController, { owner?: string; tabId?: number; mutates?: boolean }>()
+export const TASK_PAUSE_REASON = new DOMException('任务已暂停', 'AbortError')
 
-export function beginOperation(meta: { owner?: string; tabId?: number; mutates?: boolean } = {}): AbortController {
+const als = new AsyncLocalStorage<AbortController>()
+const active = new Map<AbortController, { owner?: string; tabId?: number; mutates?: boolean; unlink?: () => void }>()
+
+export function beginOperation(meta: { owner?: string; tabId?: number; mutates?: boolean } = {}, parent?: AbortSignal): AbortController {
   const ac = new AbortController()
-  active.set(ac, meta)
+  let unlink: (() => void) | undefined
+  if (parent?.aborted) ac.abort(parent.reason)
+  else if (parent) {
+    const abort = (): void => ac.abort(parent.reason)
+    parent.addEventListener('abort', abort, { once: true })
+    unlink = () => parent.removeEventListener('abort', abort)
+  }
+  active.set(ac, { ...meta, unlink })
   return ac
 }
 
 export function endOperation(ac: AbortController): void {
+  active.get(ac)?.unlink?.()
   active.delete(ac)
 }
 

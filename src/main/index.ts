@@ -134,7 +134,7 @@ import {
 import { resolveAddress } from '../shared/url'
 import { SEARCH_ENGINES, searchUrl, type SearchEngine } from '../shared/search'
 import { isTrustedImportedHost } from '../shared/trusted-hosts'
-import type { ChatSendResult, ContentBounds } from '../shared/protocol'
+import type { AgentTask, ChatSendResult, ContentBounds } from '../shared/protocol'
 import { isLlmProtocol } from '../shared/llm'
 import { duplexShimEnv, ensureOpenShim, extractHttpUrl } from './open-shim'
 import { CollaborationCoordinator, currentCaller, PAGE_READ_TOOLS, withCaller } from './collaboration'
@@ -1425,6 +1425,14 @@ let acrylicWindow = false
 let agentRuntime: AgentRuntime | null = null
 /** 并行内置会话的运行器（窗口创建时装配，演示脚本在 ready-to-show 里用）。 */
 let parallelRunnerRef: BackgroundSessionRunner | null = null
+
+function listBuiltinTasks(): AgentTask[] {
+  return [...(agentRuntime?.listTasks() ?? []), ...(parallelRunnerRef?.listTasks() ?? [])]
+}
+
+function publishBuiltinTasks(): void {
+  if (win && !win.isDestroyed()) win.webContents.send('agent:tasks-state', listBuiltinTasks())
+}
 /** 本地资产库（start 时创建）。 */
 let assetStore: AssetStore | null = null
 
@@ -1589,7 +1597,8 @@ async function start(): Promise<void> {
       return Date.now() - last < HUMAN_BUSY_MS
     }
   })
-  const executeWithWake: ToolExecutor = async (name, args) => {
+  const executeWithWake: ToolExecutor = async (name, args, taskSignal) => {
+    taskSignal?.throwIfAborted()
     if (isAiPaused()) {
       logLine('[takeover] AI paused (emergency stop); tool call rejected')
       return {
@@ -1607,7 +1616,7 @@ async function start(): Promise<void> {
     // 插件被禁用时宿主返回明确的 isError，而不是落到 unknown tool。
     const featureTool = featureHost?.resolveToolOwner(name)
     if (featureTool) {
-      const featureAc = beginOperation({ owner: caller, mutates: true })
+      const featureAc = beginOperation({ owner: caller, mutates: true }, taskSignal)
       try {
         return await runInOperation(featureAc, () => featureHost!.runTool(name, args))
       } finally {
@@ -1672,13 +1681,14 @@ async function start(): Promise<void> {
       }
     } catch (e) { return { isError: true, content: [{ type: 'text', text: (e as Error).message }] } }
     const mutates = !PAGE_READ_TOOLS.has(name)
-    const ac = beginOperation({ owner: caller, tabId, mutates })
+    const ac = beginOperation({ owner: caller, tabId, mutates }, taskSignal)
     // 多 agent 仲裁：登记在途操作，导航先等别人，同一目标串行。
     // 单 agent 时这些人全是空操作（没有别的操作/没有争用）。
     const arbiterTab = tabId ?? -1
     const arbiterToken =
       mutates && arbiterTab >= 0 ? multiAgentArbiter.beginOperation(caller, arbiterTab) : null
     try {
+      ac.signal.throwIfAborted()
       const targetUrlArg =
         typeof (args as { url?: unknown })?.url === 'string' ? String((args as { url?: unknown }).url) : ''
       // 闸门必须按**解析后的落地 URL** 判。只喂原始参数的话，`mail.google.com`
@@ -1706,10 +1716,11 @@ async function start(): Promise<void> {
       }
       // 发起动作前最后一道检查：本 agent 若被别人的导航抢占过，必须失败而不是带脏状态继续。
       if (arbiterToken) multiAgentArbiter.assertNotAborted(arbiterToken, name)
+      ac.signal.throwIfAborted()
 
       // 导航屏障：等该标签上其它 agent 的操作结束（有上限，超时才抢占）。
       if ((name === 'navigate' || name === 'new_tab') && arbiterTab >= 0) {
-        const decision = await multiAgentArbiter.requestNavigation(caller, arbiterTab)
+        const decision = await multiAgentArbiter.requestNavigation(caller, arbiterTab, { signal: ac.signal })
         if (decision.preempted.length > 0) {
           logLine(
             `[arbiter] ${caller} 的导航抢占了 ${decision.preempted.join(', ')}` +
@@ -1725,7 +1736,10 @@ async function start(): Promise<void> {
           ? String((args as { target?: unknown }).target)
           : ''
       const guardedInvoke = async () => {
-        const invoke = () => execute(name, tabId == null ? args : { ...args, tabId })
+        const invoke = () => {
+          ac.signal.throwIfAborted()
+          return execute(name, tabId == null ? args : { ...args, tabId })
+        }
         if (!arbiterToken || arbiterTab < 0 || !targetArg) return invoke()
         return multiAgentArbiter.withTarget(caller, arbiterTab, `${name}:${targetArg}`, invoke)
       }
@@ -1762,11 +1776,12 @@ async function start(): Promise<void> {
   // skill tools (read_skill / run_skill_script / run_command …) are only wired
   // into the built-in agent path; they go through the same emergency-stop gate
   // and run inside an abortable operation context
-  const executeWithSkills: ToolExecutor = async (name, args) => {
+  const executeWithSkills: ToolExecutor = async (name, args, taskSignal) => {
+    taskSignal?.throwIfAborted()
     const h = skillHandlers[name] ?? fsHandlers[name] ?? permHandlers[name] ?? settingHandlers[name]
     // 身份来自外层：主实例是 builtin，后台并行会话是 builtin:<sessionId>。
     const owner = currentCaller() === 'direct' ? 'builtin' : currentCaller()
-    if (!h) return withCaller(owner, () => executeWithWake(name, args))
+    if (!h) return withCaller(owner, () => executeWithWake(name, args, taskSignal))
     if (isAiPaused()) {
       logLine('[takeover] AI paused (emergency stop); tool call rejected')
       return {
@@ -1779,7 +1794,7 @@ async function start(): Promise<void> {
         ]
       }
     }
-    const ac = beginOperation({ owner, mutates: true })
+    const ac = beginOperation({ owner, mutates: true }, taskSignal)
     try {
       return await withCaller(owner, () => runInOperation(ac, () => h(args)))
     } finally {
@@ -1804,12 +1819,14 @@ async function start(): Promise<void> {
     undefined,
     {
       getActiveTabId: () => tabs?.activeId ?? null,
+      getTaskTabId: () => collaboration.boundTab('builtin'),
       getAutoContinueRounds: () => loadSettings().agentAutoContinueRounds,
       onRunStart: (tabId, opts) => {
         collaboration.release('builtin')
         if (tabId != null) { collaboration.bind('builtin', tabId); if (!opts?.fromQueue && !annotationTabState.get(tabId)) collaboration.resume(tabId, false) }
       },
       onRunEnd: () => collaboration.release('builtin'),
+      onTasksChanged: publishBuiltinTasks,
       cancelTools: () => { abortOperation({ owner: 'builtin' }); denyAllPendingConfirms('builtin') },
       // 插件禁用后，内置 agent 的 tools schema 里不再出现它的工具
       isToolAvailable: (name) => featureHost?.isToolAvailable(name) ?? true
@@ -1819,16 +1836,19 @@ async function start(): Promise<void> {
   // 并行内置会话：每个后台会话一个 AgentRuntime 实例，工具调用包在它自己的身份里
   // （builtin:<sessionId>），因此授权、ref 命名空间、仲裁都按会话隔离。
   const parallelRunner = new BackgroundSessionRunner({
-    makeExecutor: (sessionId) => (name, args) =>
-      withCaller(sessionCallerId(sessionId), () => executeWithSkills(name, args)),
+    makeExecutor: (sessionId) => (name, args, signal) =>
+      withCaller(sessionCallerId(sessionId), () => executeWithSkills(name, args, signal)),
     getConfig: requireAgentConfig,
     getActiveTabId: () => tabs?.activeId ?? null,
+    getTaskTabId: (callerId) => collaboration.boundTab(callerId),
     isToolAvailable: (name) => featureHost?.isToolAvailable(name) ?? true,
     onStart: (callerId, tabId) => {
       collaboration.release(callerId)
       if (tabId != null) collaboration.bind(callerId, tabId)
     },
     onEnd: (callerId) => collaboration.release(callerId),
+    cancelTools: (callerId) => { abortOperation({ owner: callerId }); denyAllPendingConfirms(callerId) },
+    onTasksChanged: publishBuiltinTasks,
     emit: (sessionId, event) => {
       try {
         win?.webContents.send('agent:background-event', { sessionId, event })
@@ -3931,6 +3951,11 @@ function setupIpc(): void {
   )
 
   ipcMain.handle('agent:events', () => agentRuntime?.events() ?? [])
+  ipcMain.handle('agent:tasks', listBuiltinTasks)
+  ipcMain.handle('agent:task-pause', (_e, id: string, paused: boolean, backgroundSessionId?: string) =>
+    backgroundSessionId
+      ? parallelRunnerRef?.setTaskPaused(backgroundSessionId, id, paused) ?? false
+      : agentRuntime?.setTaskPaused(id, paused) ?? false)
 
   ipcMain.handle('agent:providers', () => {
     const s = loadSettings()

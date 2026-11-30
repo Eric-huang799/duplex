@@ -9,7 +9,7 @@ export function withCaller<T>(id: string, fn: () => Promise<T>): Promise<T> {
 }
 export function currentCaller(): string { return callers.getStore()?.id ?? 'direct' }
 
-export const PAGE_READ_TOOLS = new Set(['list_tabs', 'snapshot', 'query', 'get_html', 'screenshot', 'get_console', 'wait', 'switch_tab'])
+export const PAGE_READ_TOOLS = new Set(['list_tabs', 'snapshot', 'query', 'get_html', 'read_value', 'screenshot', 'get_console', 'wait', 'switch_tab'])
 
 interface TabState { owner: string | null; paused: boolean; reason: string | null; scrollingUntil: number }
 

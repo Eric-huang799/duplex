@@ -7,7 +7,7 @@ import type { Tab } from './tabs'
 import * as cdp from './cdp'
 import * as scripts from './page-scripts'
 import { currentCaller } from './collaboration'
-import { interruptibleSleep, operationSignal } from './interrupt'
+import { interruptibleSleep, operationSignal, TASK_PAUSE_REASON } from './interrupt'
 import { overlaySend } from './overlay'
 import {
   isRefTarget,
@@ -86,10 +86,9 @@ async function browser(): Promise<Browser> {
       const deadline = Date.now() + 5000
       let port = ''
       while (Date.now() < deadline) {
-        checkCancelled()
         try { port = (await readFile(join(userDataDir, 'DevToolsActivePort'), 'utf8')).split(/\r?\n/)[0] } catch {}
         if (/^\d+$/.test(port)) break
-        await interruptibleSleep(100)
+        await new Promise(resolve => setTimeout(resolve, 100))
       }
       if (!port) throw new Error('未找到 Chromium 调试端口，请重新启动 Duplex')
       const connected = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 5000 })
@@ -97,7 +96,9 @@ async function browser(): Promise<Browser> {
       return connected
     })().catch(error => { connection = null; throw error })
   }
-  return connection
+  const connected = await connection
+  checkCancelled()
+  return connected
 }
 
 export async function pageForTab(tab: Tab): Promise<Page> {
@@ -106,19 +107,27 @@ export async function pageForTab(tab: Tab): Promise<Page> {
   if (cached && !cached.isClosed()) return cached
   const connected = await browser()
   const expected = await cdp.cdp(tab, 'Target.getTargetInfo')
-  for (const context of connected.contexts()) {
-    for (const page of context.pages()) {
-      checkCancelled()
-      const session = await context.newCDPSession(page)
-      try {
-        const actual = await session.send('Target.getTargetInfo')
-        if (actual.targetInfo.targetId === expected.targetInfo.targetId) {
-          pages.set(tab.id, page)
-          return page
-        }
-      } finally { await session.detach().catch(() => undefined) }
+  // Electron can open and navigate a tab before the connected Playwright
+  // client has processed the event announcing the new CDP target.
+  const deadline = Date.now() + 1500
+  do {
+    for (const context of connected.contexts()) {
+      for (const page of context.pages()) {
+        checkCancelled()
+        if (page.isClosed()) continue
+        const session = await context.newCDPSession(page)
+        try {
+          const actual = await session.send('Target.getTargetInfo')
+          if (actual.targetInfo.targetId === expected.targetInfo.targetId) {
+            pages.set(tab.id, page)
+            return page
+          }
+        } finally { await session.detach().catch(() => undefined) }
+      }
     }
-  }
+    await interruptibleSleep(50)
+    checkCancelled()
+  } while (Date.now() < deadline)
   throw new Error(`无法连接标签页 ${tab.id} 的 Chromium 页面`)
 }
 
@@ -154,29 +163,35 @@ export async function locatorForTarget(
     if (!scope) throw new Error('内部错误：解析 snapshot ref 需要标签与调用者信息')
     const registry = scope.registry ?? refRegistry
     const claim = registry.claim(scope.tabId, scope.actorId, target)
-    const probe = (await page.evaluate(scripts.buildRefProbeScript(claim.baseRef))) as
-      | RefProbeResult
-      | null
-    if (!probe || probe.error || !probe.fingerprint) {
-      if (probe?.error === 'detached') {
-        throw new Error(`ref "${claim.baseRef}" 已失效：元素已从页面移除，请重新 snapshot。`)
+    const markValidatedRef = async (): Promise<boolean> => {
+      const probe = (await page.evaluate(scripts.buildRefProbeScript(claim.baseRef))) as RefProbeResult | null
+      if (!probe || probe.error || !probe.fingerprint) {
+        if (probe?.error === 'detached') {
+          throw new Error(`ref "${claim.baseRef}" 已失效：元素已从页面移除，请重新 snapshot。`)
+        }
+        throw new Error(
+          `ref "${claim.baseRef}" 在当前页面中不存在（页面可能已导航/刷新，或快照已被清理）；请重新 snapshot。`
+        )
       }
-      throw new Error(
-        `ref "${claim.baseRef}" 在当前页面中不存在（页面可能已导航/刷新，或快照已被清理）；请重新 snapshot。`
-      )
+      registry.validate(claim, probe.documentToken ?? '', probe.fingerprint)
+      return page.evaluate((ref: string) => {
+        const state = (window as unknown as {
+          __cobrowse?: { refMap?: Map<string, Element> }
+        }).__cobrowse
+        const el = state?.refMap?.get(ref)
+        if (!el) return false
+        el.setAttribute('data-duplex-ref', ref)
+        return true
+      }, claim.baseRef)
     }
-    registry.validate(claim, probe.documentToken ?? '', probe.fingerprint)
-    // Reuse the existing locator plumbing (not a new fingerprint): mark the
-    // element with the base ref only after the fingerprint check has passed.
-    const marked = await page.evaluate((ref: string) => {
-      const state = (window as unknown as {
-        __cobrowse?: { refMap?: Map<string, Element> }
-      }).__cobrowse
-      const el = state?.refMap?.get(ref)
-      if (!el) return false
-      el.setAttribute('data-duplex-ref', ref)
-      return true
-    }, claim.baseRef)
+    // Electron's in-process snapshot can observe the new document before CDP's
+    // execution context catches up. Revalidate before dispatching any action.
+    const marked = await markValidatedRef().catch(async (error: unknown) => {
+      if (!(error instanceof Error) || !/Execution context was destroyed/i.test(error.message)) throw error
+      await interruptibleSleep(50)
+      checkCancelled()
+      return markValidatedRef()
+    })
     if (!marked) {
       throw new Error(`ref "${claim.baseRef}" 在定位前消失，请重新 snapshot。`)
     }
@@ -336,10 +351,12 @@ async function inputAction(
   let point = await locator.evaluate(readPoint).catch(() => null)
   if (!point || !point.ok) {
     // 不可见/在 iframe 内/不在视口：先尝试滚进来再判断一次
+    checkCancelled()
     await locator.scrollIntoViewIfNeeded({ timeout: 300 }).catch(() => undefined)
     point = await locator.evaluate(readPoint).catch(() => null)
     if (!point || !point.ok) return null
   }
+  checkCancelled()
   try {
     wc.focus()
   } catch {
@@ -368,24 +385,17 @@ async function inputTypeInProcess(
   text: string,
   clear: boolean
 ): Promise<{ value: string } | null> {
+  checkCancelled()
   const prepared = await locator
     .evaluate((el, opts) => {
-      const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
-      const editable = (el as HTMLElement).isContentEditable === true
-      if (!field && !editable) return { ok: false as const }
-      if (field && ((el as HTMLInputElement).disabled || (el as HTMLInputElement).readOnly)) {
+      if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) || el.disabled || el.readOnly) {
         return { ok: false as const }
       }
-      ;(el as HTMLElement).focus()
+      el.focus()
       if (opts.clear) {
-        if (field) {
-          const proto =
-            el instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype
-          Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, '')
-          el.dispatchEvent(new Event('input', { bubbles: true }))
-        } else {
-          ;(el as HTMLElement).textContent = ''
-        }
+        const proto = el instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype
+        Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, '')
+        el.dispatchEvent(new Event('input', { bubbles: true }))
       }
       return { ok: true as const }
     }, { clear })
@@ -394,6 +404,7 @@ async function inputTypeInProcess(
 
   const wc = tab.view.webContents
   for (const ch of Array.from(text)) {
+    if (isCancelled()) break
     wc.sendInputEvent({ type: 'char', keyCode: ch })
     await interruptibleSleep(2)
   }
@@ -441,6 +452,7 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
           inProcess = await inputAction(tab, locator!, name === 'hover' ? 'hover' : name === 'dblclick' ? 'double' : 'click')
         }
         if (inProcess) return
+        checkCancelled()
         if (name === 'click') await locator!.click({ timeout: 200, noWaitAfter: true })
         else if (name === 'dblclick') await locator!.dblclick({ timeout: 200, noWaitAfter: true })
         else await locator!.hover({ timeout: 200 })
@@ -449,7 +461,7 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
       await locator!
         .evaluate((el, id) => {
           if (el.getAttribute('data-ai-target') === id) el.removeAttribute('data-ai-target')
-        }, inputTarget)
+        }, inputTarget, { timeout: 200 })
         .catch(() => undefined)
       const cancelledAfterDispatch = isCancelled()
       await showTarget(tab, locator!, name)
@@ -460,11 +472,33 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
       }
       return cancelledAfterDispatch ? performedButCancelled('该点击/悬停动作', payload) : payload
     }
+    case 'read_value': {
+      const offset = Number(args.offset ?? 0)
+      const limit = Number(args.limit ?? 1000)
+      const result = await locator!.evaluate((el, range) => {
+        if (el instanceof HTMLInputElement && el.type === 'password') {
+          throw new Error('无法读取密码字段的内容')
+        }
+        let value: string
+        if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) value = el.value
+        else if (el instanceof HTMLElement && el.isContentEditable) value = el.innerText
+        else throw new Error('目标不是 input、textarea 或 contenteditable 编辑区')
+        const end = Math.min(range.offset + range.limit, value.length)
+        return {
+          value: value.slice(range.offset, end),
+          length: value.length,
+          ...(end < value.length ? { nextOffset: end } : {})
+        }
+      }, { offset, limit }, { timeout: 200 })
+      checkCancelled()
+      return result
+    }
     case 'type': {
       const value = String(args.text ?? '')
       const clear = args.clear !== false
       if (await humanScrolling(page)) {
         if (args.submit) throw new Error('用户正在滚动；输入后按 Enter 需要焦点协调。请将填写和提交分开')
+        checkCancelled()
         return locator!.evaluate((el, opts) => {
           if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) throw new Error('人工滚动期间仅支持标准 input/textarea 的 DOM 输入，请协调后操作此编辑器')
           if (el.disabled || el.readOnly) throw new Error('输入框不可编辑')
@@ -478,20 +512,34 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
       }
       // Wait without focusing, then fill once; a cancelled fill is never retried.
       const deadline = Date.now() + 5000
-      while (!(await locator!.isEditable({ timeout: 200 }))) {
+      for (;;) {
         checkCancelled()
+        try {
+          if (await locator!.isEditable({ timeout: 200 })) break
+        } catch (error) {
+          if (!(error instanceof Error) || error.name !== 'TimeoutError') throw error
+        }
         if (Date.now() >= deadline) throw new Error('目标输入框尚不可编辑')
         await interruptibleSleep(100)
+        if (isRefTarget(target)) await locatorForTarget(page, target, scope)
       }
       let next = value
       if (isRefTarget(target)) await locatorForTarget(page, target, scope)
-      if (!clear) next = (await locator!.inputValue({ timeout: 200 })) + value
+      const previous = clear ? null : await locator!.evaluate((el) => {
+        if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return { value: el.value, rich: false }
+        if (el instanceof HTMLElement && el.isContentEditable) return { value: el.innerText, rich: true }
+        throw new Error('目标不是可追加文本的输入控件')
+      }, undefined, { timeout: 200 })
+      if (previous) next = previous.value + value
       // 进程内输入：先让页面聚焦并清空，再逐字符发真实 key 事件（不经过 CDP 的 DOM 操作）
       const typeInputPath = (process.env['DUPLEX_INPUT_PATH'] ?? 'auto').toLowerCase()
       let typeMode = 'playwright'
-      if (typeInputPath !== 'cdp') {
+      if (clear && typeInputPath !== 'cdp') {
         suppressHumanActivity()
         const typed = await inputTypeInProcess(tab, locator!, next, clear)
+        if (isCancelled()) {
+          return performedButCancelled('输入动作', { filled: typed?.value === next, target, submitted: false })
+        }
         if (typed && typed.value === next) {
           typeMode = 'process-input'
         } else if (typed) {
@@ -502,7 +550,31 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
         }
       }
       if (typeMode !== 'process-input') {
-        await withAiInput(page, { kind: 'type', text: next }, () => locator!.fill(next, { timeout: 200 }))
+        await withAiInput(page, { kind: 'type', text: previous?.rich ? value : next }, async () => {
+          if (!previous?.rich) return locator!.fill(next, { timeout: 200 })
+          if (!value) return
+          await locator!.evaluate((el) => {
+            if (!(el instanceof HTMLElement) || !el.isContentEditable) throw new Error('目标不再可编辑')
+            el.focus()
+            const selection = el.ownerDocument.getSelection()
+            if (!selection) throw new Error('无法聚焦编辑区')
+            const range = el.ownerDocument.createRange()
+            range.selectNodeContents(el)
+            range.collapse(false)
+            selection.removeAllRanges()
+            selection.addRange(range)
+          }, undefined, { timeout: 200 })
+          checkCancelled()
+          await page.keyboard.insertText(value)
+        })
+        const actual = await locator!.evaluate((el) => {
+          if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return el.value
+          if (el instanceof HTMLElement && el.isContentEditable) return el.innerText
+          return null
+        }, undefined, { timeout: 200 })
+        if (actual !== null && actual !== next) {
+          throw new Error(`输入后字段值与请求不一致（预期长度 ${next.length}，实际长度 ${actual.length}），未执行提交。请先核对字段当前状态。`)
+        }
       }
       // 文本已经进了输入框：取消只阻止后续的 Enter，不能说"没填"
       const cancelledAfterFill = isCancelled()
@@ -557,6 +629,7 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
       const files = Array.isArray(args.files) ? args.files.map(String) : []
       if (!files.length) throw new Error('files 必须包含文件路径')
       assertUploadAllowed(files)
+      checkCancelled()
       await locator!.setInputFiles(files, { timeout: 250, noWaitAfter: true })
       const uploadPayload = { uploaded: files.length, target }
       return isCancelled() ? performedButCancelled('文件已交给上传控件', uploadPayload) : uploadPayload
@@ -571,18 +644,24 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
       if (await humanScrolling(page)) return { scrolled: false, note: '用户正在阅读滚动，已保留用户位置；请用 snapshot/query/get_html 继续读取' }
       if (args.selector) {
         const selected = await locatorForTarget(page, String(args.selector), scope)
+        checkCancelled()
         await selected.scrollIntoViewIfNeeded({ timeout: 200 })
-      } else await page.evaluate(({ dx, dy }) => window.scrollBy(dx, dy), { dx: Number(args.dx ?? 0), dy: Number(args.dy ?? (args.dx != null ? 0 : 600)) })
+      } else {
+        checkCancelled()
+        await page.evaluate(({ dx, dy }) => window.scrollBy(dx, dy), { dx: Number(args.dx ?? 0), dy: Number(args.dy ?? (args.dx != null ? 0 : 600)) })
+      }
       checkCancelled()
       return page.evaluate(() => ({ scrollX: window.scrollX, scrollY: window.scrollY }))
     }
     case 'evaluate': {      const session = await page.context().newCDPSession(page)
       const signal = operationSignal()
       const id = `${Date.now()}-${Math.random()}`
+      const cancelEvaluation = () => page.evaluate(
+        operationId => (window as any).__duplexEvaluations?.get(operationId)?.(), id
+      ).catch(() => undefined)
       const cancel = () => {
-        void session.send('Runtime.terminateExecution').catch(() => undefined).then(() =>
-          page.evaluate(operationId => (window as any).__duplexEvaluations?.get(operationId)?.(), id).catch(() => undefined)
-        )
+        if (signal?.reason === TASK_PAUSE_REASON) void cancelEvaluation()
+        else void session.send('Runtime.terminateExecution').catch(() => undefined).then(cancelEvaluation)
       }
       signal?.addEventListener('abort', cancel, { once: true })
       try {

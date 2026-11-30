@@ -1127,13 +1127,20 @@
     "Cancel"
   ],
   "panel.pauseModify": [
-    "暂停并修改指令",
-    "Pause & edit"
+    "停止并修改指令",
+    "Stop & edit"
   ],
   "panel.queueFollowup": [
     "继续补充要求（排队）",
     "Queue a follow-up"
   ],
+  "panel.tasks": ["AI 任务", "AI tasks"],
+  "panel.taskBackground": ["后台", "Background"],
+  "panel.taskRunning": ["运行中", "Running"],
+  "panel.taskQueued": ["排队中", "Queued"],
+  "panel.taskPaused": ["已暂停", "Paused"],
+  "panel.pauseTask": ["暂停任务", "Pause task"],
+  "panel.resumeTask": ["恢复任务", "Resume task"],
   "panel.emergencyStopTitle": [
     "紧急停止：终止从面板发起的任务进程",
     "Emergency stop: terminate task processes started from the panel"

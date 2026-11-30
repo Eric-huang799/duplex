@@ -19,14 +19,14 @@ export interface ToolResult {
   isError?: boolean
 }
 
-export type ToolExecutor = (name: string, args: Record<string, unknown>) => Promise<ToolResult>
+export type ToolExecutor = (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<ToolResult>
 
 const text = (s: string): ToolResult => ({ content: [{ type: 'text', text: s }] })
 const errorText = (s: string): ToolResult => ({
   content: [{ type: 'text', text: s }],
   isError: true
 })
-const PAGE_TOOLS = new Set(['click', 'dblclick', 'hover', 'type', 'drag', 'select_option', 'upload', 'press', 'scroll', 'evaluate', 'screenshot', 'wait'])
+const PAGE_TOOLS = new Set(['click', 'dblclick', 'hover', 'type', 'read_value', 'drag', 'select_option', 'upload', 'press', 'scroll', 'evaluate', 'screenshot', 'wait'])
 
 function json(obj: unknown): string {
   try {
@@ -62,7 +62,7 @@ async function dispatch(
   if (PAGE_TOOLS.has(name)) {
     const tab = tabs.requireTab(args.tabId as number | undefined)
     markAiActive(5000)
-    if (!['wait', 'screenshot', 'evaluate'].includes(name)) {
+    if (!['wait', 'screenshot', 'evaluate', 'read_value'].includes(name)) {
       overlaySend(tab, { kind: 'status', text: `AI 正在执行 ${name}`, hint: takeoverHint(), tone: 'busy', ttl: 2400 })
     }
     const result = await performPageAction(tab, name, args)

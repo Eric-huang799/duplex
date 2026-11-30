@@ -13,6 +13,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'duplex-private029-'))
 const scrollOnly = process.env.DUPLEX_SMOKE_SCROLL_ONLY === '1'
+const inputOnly = process.argv.includes('--input-only')
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const results = []
 let child, endpoint, processExit, fixtureServer
@@ -24,7 +25,19 @@ const fixture = (pathname) => `<!doctype html><meta charset="utf-8"><title>Priva
 <style>body{margin:0;padding:65px 20px;font:16px sans-serif;height:3200px}#human{position:fixed;left:12px;top:12px;width:180px}#action{margin-top:1800px}#ai-input{display:block;margin:20px 0}</style>
 <input id="human" value="human focus"><h1>Fixture ${pathname}</h1><p>Read marker ${pathname}</p>
 <button id="action" onclick="document.body.dataset.clicked='yes'">Offscreen action</button><input id="ai-input"><p id="result"></p>
+<label for="notes">Notes</label><textarea id="notes"></textarea>
+<fieldset><legend>Shipping</legend><label>Delivery code <input></label></fieldset>
+<fieldset><legend>Billing</legend><label>Delivery code <input></label></fieldset>
+<div role="textbox" aria-label="Rich notes" contenteditable="true" style="min-height:30px"></div>
+<div role="textbox" aria-label="Rich append" contenteditable="true" style="min-height:30px"><strong>原文</strong></div>
+<input id="limited" oninput="this.value=this.value.slice(0,3)" onkeydown="if(event.key==='Enter') this.dataset.submitted='yes'"><input id="secret" type="password" value="fixture-only">
 <script>window.trustedWheels=0;window.addEventListener('wheel',e=>{if(e.isTrusted)window.trustedWheels++},{passive:true});</script>`
+
+const recordFixture = (saved, value) => `<!doctype html><meta charset="utf-8"><title>Delivery record</title>
+<h1>Delivery record</h1>${saved ? '<p role="status">Delivery record saved</p>' : ''}
+<form method="post" action="/record"><label for="delivery-note">Delivery note</label>
+<textarea id="delivery-note" name="notes">${value.replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</textarea>
+<button>Save delivery record</button></form>`
 
 async function until(fn, timeout = 5000) {
   const deadline = Date.now() + timeout
@@ -100,8 +113,7 @@ async function startApp() {
     if (child.exitCode !== null) throw new Error(`Electron exited ${child.exitCode}: ${output.slice(-2000)}`)
     endpoint = JSON.parse(fs.readFileSync(path.join(dataDir, 'endpoint.json'), 'utf8'))
     const health = await api('/health')
-    if (health.version !== '0.2.9') throw new Error(`Unexpected fixture version: ${health.version}`)
-    return health.ok
+    return health.ok && health.name === 'duplex'
   }, 15_000)
   await until(async () => await panel('Boolean(window.cobrowse && window.cobrowse.ready)'))
 }
@@ -131,9 +143,37 @@ async function mcp(caller) {
 }
 
 try {
-  fixtureServer = http.createServer((request, response) => {
+  let savedNotes = ''
+  const modelRequests = []
+  let releaseModel
+  const holdFirstModelReply = new Promise(resolve => { releaseModel = resolve })
+  fixtureServer = http.createServer(async (request, response) => {
+    const url = new URL(request.url, 'http://localhost')
+    if (url.pathname === '/v1/chat/completions' && request.method === 'POST') {
+      let body = ''
+      for await (const chunk of request) body += chunk
+      const messages = JSON.parse(body).messages
+      const prompt = messages.findLast(message => message.role === 'user')?.content
+      modelRequests.push(prompt)
+      if (modelRequests.length === 1) await holdFirstModelReply
+      const delta = prompt === 'Wait on the current page' || prompt === 'Wait on the background page'
+        ? { tool_calls: [{ index: 0, id: 'fixture-wait', type: 'function', function: {
+          name: 'wait', arguments: JSON.stringify({ selector: '#fixture-never-appears', timeout: 25000 })
+        } }] }
+        : { content: 'Done' }
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.end(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\ndata: [DONE]\n\n`)
+      return
+    }
+    if (url.pathname === '/record' && request.method === 'POST') {
+      let body = ''
+      for await (const chunk of request) body += chunk
+      savedNotes = (new URLSearchParams(body).get('notes') ?? '').replaceAll('\r\n', '\n')
+      response.writeHead(303, { location: '/record?saved=1' }).end()
+      return
+    }
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
-    response.end(fixture(new URL(request.url, 'http://localhost').pathname))
+    response.end(url.pathname === '/record' ? recordFixture(url.searchParams.has('saved'), savedNotes) : fixture(url.pathname))
   })
   await new Promise((resolve) => fixtureServer.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${fixtureServer.address().port}`
@@ -142,6 +182,170 @@ try {
   const initial = JSON.parse(await A.read('list_tabs'))
   const tabA = initial.find((tab) => tab.active)?.id ?? initial[0].id
   await A.read('navigate', { tabId: tabA, url: `${base}/a` })
+  await check('reads back the complete text field value through its snapshot reference', async () => {
+    const snapshot = await A.read('snapshot', { tabId: tabA })
+    const target = snapshot.match(/\[([^\]]+)\] <textarea#notes>/)?.[1]
+    assert.ok(target, snapshot)
+    const content = `  第一行\n${'第二行 '.repeat(20)}  `
+    const written = JSON.parse(await A.read('type', { target, text: content, tabId: tabA }))
+    assert.equal(written.filled, true)
+    assert.equal(await command('eval', `${base}/a`, 'document.querySelector("#notes").value'), content)
+    const read = JSON.parse(await A.read('read_value', { target, tabId: tabA }))
+    assert.equal(read.value, content)
+    const first = JSON.parse(await A.read('read_value', { target, tabId: tabA, limit: 20 }))
+    assert.equal(first.nextOffset, 20)
+    const rest = JSON.parse(await A.read('read_value', { target, tabId: tabA, offset: first.nextOffset }))
+    assert.equal(first.value + rest.value, content)
+  })
+  await check('does not report success or submit when the field rejects part of the input', async () => {
+    const result = await A.call('type', { target: '#limited', text: 'abcdef', submit: true, tabId: tabA })
+    assert.equal(result.isError, true, text(result))
+    assert.equal(await command('eval', `${base}/a`, 'document.querySelector("#limited").value'), 'abc')
+    assert.equal(await command('eval', `${base}/a`, 'document.querySelector("#limited").hasAttribute("data-submitted")'), false)
+  })
+  await check('does not return the contents of a password field', async () => {
+    const result = await A.call('read_value', { target: '#secret', tabId: tabA })
+    assert.equal(result.isError, true, text(result))
+    assert.doesNotMatch(text(result), /fixture-only/)
+    assert.match(text(result), /密码|password/i)
+  })
+  await check('waits for a field that renders after the first check', async () => {
+    await command('eval', `${base}/a`, `setTimeout(() => {
+      const field = document.createElement('input'); field.id = 'late-field'; document.body.append(field);
+    }, 400); true`)
+    assert.equal(JSON.parse(await A.read('type', { target: '#late-field', text: 'ready', tabId: tabA })).filled, true)
+    assert.equal(JSON.parse(await A.read('read_value', { target: '#late-field', tabId: tabA })).value, 'ready')
+  })
+  await check('distinguishes same-named fields by their form group in the snapshot', async () => {
+    const snapshot = await A.read('snapshot', { tabId: tabA })
+    const shipping = snapshot.match(/\[([^\]]+)\] <input>[^\n]*label="Delivery code"[^\n]*group="Shipping"/)?.[1]
+    const billing = snapshot.match(/\[([^\]]+)\] <input>[^\n]*label="Delivery code"[^\n]*group="Billing"/)?.[1]
+    assert.ok(shipping && billing && shipping !== billing, snapshot)
+    await A.read('type', { target: shipping, text: 'A42', tabId: tabA })
+    assert.equal(JSON.parse(await A.read('read_value', { target: shipping, tabId: tabA })).value, 'A42')
+    assert.equal(JSON.parse(await A.read('read_value', { target: billing, tabId: tabA })).value, '')
+  })
+  await check('reads back multiline text written into a contenteditable field', async () => {
+    const snapshot = await A.read('snapshot', { tabId: tabA })
+    const target = snapshot.match(/\[([^\]]+)\] <div>[^\n]*label="Rich notes"/)?.[1]
+    assert.ok(target, snapshot)
+    const value = '甲乙\n第二行'
+    assert.equal(JSON.parse(await A.read('type', { target, text: value, tabId: tabA })).filled, true)
+    const updated = await A.read('snapshot', { tabId: tabA })
+    const updatedTarget = updated.match(/\[([^\]]+)\] <div>[^\n]*label="Rich notes"/)?.[1]
+    assert.ok(updatedTarget, updated)
+    assert.equal(JSON.parse(await A.read('read_value', { target: updatedTarget, tabId: tabA })).value, value)
+  })
+  await check('appends text to a rich editor without flattening the existing markup', async () => {
+    const snapshot = await A.read('snapshot', { tabId: tabA })
+    const target = snapshot.match(/\[([^\]]+)\] <div>[^\n]*label="Rich append"/)?.[1]
+    assert.ok(target, snapshot)
+    await A.read('type', { target, text: ' 补充', clear: false, tabId: tabA })
+    const updated = await A.read('snapshot', { tabId: tabA })
+    const updatedTarget = updated.match(/\[([^\]]+)\] <div>[^\n]*label="Rich append"/)?.[1]
+    assert.ok(updatedTarget, updated)
+    assert.equal(JSON.parse(await A.read('read_value', { target: updatedTarget, tabId: tabA })).value, '原文 补充')
+    assert.ok(await command('eval', `${base}/a`, 'Boolean(document.querySelector("[aria-label=\\"Rich append\\"] strong"))'))
+  })
+  await check('verifies a saved form by reopening the record and reading the stored value', async () => {
+    const recordTab = JSON.parse(await A.read('new_tab', { url: `${base}/record` })).tabId
+    let stage = 'locate the field and save button'
+    try {
+      const snapshot = await A.read('snapshot', { tabId: recordTab })
+      const field = snapshot.match(/\[([^\]]+)\] <textarea[^\n]*label="Delivery note"/)?.[1]
+      const save = snapshot.match(/\[([^\]]+)\] <button> "Save delivery record"/)?.[1]
+      assert.ok(field && save, snapshot)
+      const value = '  收货备注\n请放前台  '
+      stage = 'fill and read the unsaved field'
+      await A.read('type', { target: field, text: value, tabId: recordTab })
+      assert.equal(JSON.parse(await A.read('read_value', { target: field, tabId: recordTab })).value, value)
+      stage = 'click Save'
+      await A.read('click', { target: save, tabId: recordTab })
+      stage = 'wait for the save confirmation'
+      const confirmation = JSON.parse(await A.read('wait', { text: 'Delivery record saved', timeout: 5000, tabId: recordTab }))
+      assert.equal(confirmation.found, true)
+      stage = 'reopen and read the saved record'
+      await A.read('navigate', { url: `${base}/record`, tabId: recordTab })
+      const reopened = await A.read('snapshot', { tabId: recordTab })
+      const reopenedField = reopened.match(/\[([^\]]+)\] <textarea[^\n]*label="Delivery note"/)?.[1]
+      assert.ok(reopenedField, reopened)
+      assert.equal(JSON.parse(await A.read('read_value', { target: reopenedField, tabId: recordTab })).value, value)
+    } catch (error) {
+      throw new Error(`${stage}: ${error.message}`, { cause: error })
+    }
+    await A.read('close_tab', { tabId: recordTab })
+    await A.read('snapshot', { tabId: tabA })
+  })
+  await check('pauses and resumes one queued task from the AI panel', async () => {
+    const provider = await panel(`window.cobrowse.agentProviderSave({ name: 'Fixture model', baseUrl: ${JSON.stringify(`${base}/v1`)}, model: 'fixture', protocol: 'openai-chat' })`)
+    assert.equal(provider.ok, true, JSON.stringify(provider))
+    assert.equal((await panel(`window.cobrowse.agentProviderActivate(${JSON.stringify(provider.id)})`)).ok, true)
+    await api('/api/debug/ui-action', { action: 'panel-mode:agent' })
+    await panel("document.querySelector('.panel-expand')?.click(); true")
+    try {
+      await panel("void window.cobrowse.agentSend('First task'); true")
+      await until(() => modelRequests.length === 1)
+      assert.equal((await panel("window.cobrowse.agentSend('Hold this task')")).ok, true)
+      assert.equal((await panel("window.cobrowse.agentSend('Run this task next')")).ok, true)
+      const clickForHeldTask = `(() => {
+        const item = [...document.querySelectorAll('.agent-task-list li')].find(row => row.textContent.includes('Hold this task'))
+        const button = item?.querySelector('button')
+        if (!button) return false
+        button.click()
+        return true
+      })()`
+      await until(() => panel(clickForHeldTask))
+      await until(async () => (await panel('window.cobrowse.agentTasks()')).some(task => task.text === 'Hold this task' && task.paused))
+      releaseModel()
+      await until(() => modelRequests.length === 2)
+      assert.deepEqual(modelRequests, ['First task', 'Run this task next'])
+      const held = (await panel('window.cobrowse.agentTasks()')).filter(task => !task.running)
+      assert.deepEqual(held.map(({ text, paused }) => ({ text, paused })), [{ text: 'Hold this task', paused: true }])
+      await until(() => panel(clickForHeldTask))
+      await until(() => modelRequests.length === 3)
+      assert.equal(modelRequests[2], 'Hold this task')
+    } finally {
+      releaseModel()
+    }
+  })
+  await check('pauses a running browser read from the panel and resumes with a fresh observation instruction', async () => {
+    await until(async () => (await panel('window.cobrowse.agentTasks()')).length === 0)
+    await panel("void window.cobrowse.agentSend('Wait on the current page'); true")
+    await until(() => panel("window.cobrowse.agentEvents().then(events => events.some(event => event.kind === 'tool' && event.tool === 'wait' && event.status === 'running'))"))
+    const clickTask = `(() => {
+      const button = [...document.querySelectorAll('.agent-task-list li')]
+        .find(row => row.textContent.includes('Wait on the current page'))?.querySelector('button')
+      button?.click()
+      return Boolean(button)
+    })()`
+    await until(() => panel(clickTask))
+    await until(async () => (await panel('window.cobrowse.agentTasks()')).some(task => task.paused && task.text === 'Wait on the current page'))
+    await until(() => panel("window.cobrowse.agentEvents().then(events => events.filter(event => event.kind === 'session').at(-1)?.status === 'idle')"))
+    assert.equal(modelRequests.filter(prompt => prompt === 'Wait on the current page').length, 1)
+    assert.match(await B.read('snapshot', { tabId: tabA }), /Fixture \/a/)
+    await until(() => panel(clickTask))
+    await until(() => modelRequests.some(prompt => prompt.includes('Wait on the current page') && prompt.includes('先重新观察')))
+  })
+  await check('pauses a chosen background task without pausing the current conversation', async () => {
+    await until(async () => (await panel('window.cobrowse.agentTasks()')).length === 0)
+    const started = await panel("window.cobrowse.agentParallelStart('Wait on the background page', 'fixture-bg')")
+    assert.equal(started.ok, true, JSON.stringify(started))
+    await until(() => modelRequests.includes('Wait on the background page'))
+    const clickTask = `(() => {
+      const button = [...document.querySelectorAll('.agent-task-list li')]
+        .find(row => row.textContent.includes('Wait on the background page'))?.querySelector('button')
+      button?.click()
+      return Boolean(button)
+    })()`
+    await until(() => panel(clickTask))
+    await until(async () => (await panel('window.cobrowse.agentTasks()')).some(task => task.paused && task.backgroundSessionId === 'fixture-bg'))
+    await until(async () => (await panel('window.cobrowse.agentParallelRunning()')).length === 0)
+    assert.equal((await panel("window.cobrowse.agentSend('Current task keeps running')")).ok, true)
+    assert.ok(modelRequests.includes('Current task keeps running'))
+    await until(() => panel(clickTask))
+    await until(() => modelRequests.some(prompt => prompt.includes('Wait on the background page') && prompt.includes('先重新观察')))
+  })
+  if (!inputOnly) {
   let tabB
   if (!scrollOnly) {
   await check('MCP new_tab becomes the visible tab and binds its caller', async () => {
@@ -268,6 +472,7 @@ try {
     assert.equal(tabs.find((t) => t.active).url, expectedActiveURL)
     assert.equal(await panel('window.cobrowse.externalState()'), null)
   })
+  }
   }
 } catch (error) {
   results.push({ label: 'smoke setup or scenario progression', ok: false, error: error.stack })

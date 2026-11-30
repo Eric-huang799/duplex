@@ -73,11 +73,12 @@ It is not a browser wrapper around a remote agent. It is the browser.
 
 - **A real browser** — tabs, address bar with search (Baidu / Bing / Google), back / forward / reload, loading state, themes, a wallpaper start page, customizable keyboard shortcuts, a full bookmark manager and session restore.
 - **Human-first collaboration** — each AI task is bound to its tab. While you scroll, type or focus something, the AI keeps reading but pauses its own modifications on that page. A status bar lists human-controlled pages and hands each one back with a click.
-- **25 browser tools** — `snapshot` turns a page into a compact DOM outline with `[eN]` refs; reads, clicks and typing run in-process (`executeJavaScript` / `sendInputEvent`), so the action itself no longer needs a DevTools attachment — locating the element still goes through Playwright over CDP. Iframe and open-shadow support, cancellable waits.
+- **26 browser tools** — `snapshot` returns a compact DOM outline with element refs. Use `read_value` to read back field values, and Playwright-backed actions to click and type. Iframe locators, open shadow roots and cancellable waits are supported.
 - **Panel-scoped agent control** — Codex and Claude Code get an MCP server only for a panel-driven launch or resume; opencode gets a dedicated `duplex` agent. Standalone agents do not get browser control and do not open Duplex on their own.
 - **Built-in agent** — connect any OpenAI-compatible provider (DeepSeek, Kimi, Qwen, GLM, Ollama, …), import providers from opencode, and let the browser drive itself with tools and skills.
 - **Visible actions** — a cursor ring, element highlight and status bar show what the AI is doing; page annotations let you draw a box, circle, arrow or point and attach a question.
 - **Emergency stop** — press `F2` or `Ctrl+Shift+K` (configurable) at any moment. Running tool calls are aborted, CLI children are terminated, pending confirmations are denied and queued messages are dropped. The pause survives a restart.
+- **Pause individual built-in AI tasks** — use the task list in the AI panel to pause or resume the current task, a queued task, or a background task. A resumed task is asked to check the page before continuing.
 - **Local-first** — settings, history, bookmarks, tabs and session data live on your machine. Prompts go only to the model provider or CLI you configured.
 
 ## Feature tour
@@ -221,6 +222,7 @@ The bridge proxies tool calls to the running app and can launch it when it is no
 | `navigate` / `search` / `history` | Open a URL (auto-searches if not a URL), search (Baidu default, or Bing / Google), back / forward / reload |
 | `snapshot` | Page as text — compact DOM outline; interactive elements carry `[eN]` refs |
 | `get_html` / `query` | Raw HTML, or detailed info for elements matching a CSS selector |
+| `read_value` | Current input or textarea value, or rendered text from an editable region. Use `nextOffset` to read longer values in parts. |
 | `screenshot` | PNG screenshot of the visible page (for multimodal models) |
 | `click` / `dblclick` / `hover` | Click / double-click / hover through Playwright; `target` accepts an `eN` ref or a CSS selector, and the action waits for the element to be actionable |
 | `type` / `press` | Type text (optionally submitting) and press keys, including combos like `Control+A` |

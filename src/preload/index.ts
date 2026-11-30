@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { BrowserDataSnapshot, ChatSendResult, CollaborationState, ContentBounds, DownloadRecord, ExternalSessionState, LoadErrorInfo } from '../shared/protocol'
+import type { AgentTask, BrowserDataSnapshot, ChatSendResult, CollaborationState, ContentBounds, DownloadRecord, ExternalSessionState, LoadErrorInfo } from '../shared/protocol'
 import type { PermissionAnswer, PermissionAskRequest } from '../shared/permissions'
 import type { FeatureInfo, FeatureStatusEntry } from '../shared/features'
 
@@ -294,6 +294,14 @@ const api = {
     return () => ipcRenderer.removeListener('agent:background-event', listener)
   },
   agentSend: (text: string, options?: { interrupt?: boolean }) => ipcRenderer.invoke('agent:send', text, options) as Promise<unknown>,
+  agentTasks: () => ipcRenderer.invoke('agent:tasks') as Promise<AgentTask[]>,
+  agentPauseTask: (id: string, paused: boolean, backgroundSessionId?: string) =>
+    ipcRenderer.invoke('agent:task-pause', id, paused, backgroundSessionId) as Promise<boolean>,
+  onAgentTasks: (callback: (tasks: AgentTask[]) => void): (() => void) => {
+    const listener = (_event: unknown, tasks: AgentTask[]): void => callback(tasks)
+    ipcRenderer.on('agent:tasks-state', listener)
+    return () => ipcRenderer.removeListener('agent:tasks-state', listener)
+  },
   agentAbort: () => ipcRenderer.invoke('agent:abort') as Promise<unknown>,
   agentReset: () => ipcRenderer.invoke('agent:reset') as Promise<unknown>,
   agentNewSession: () => ipcRenderer.invoke('agent:new-session') as Promise<unknown>,

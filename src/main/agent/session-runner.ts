@@ -18,20 +18,24 @@ import type { AgentSession } from './store'
 import { loadAgentSessions, saveAgentSessions, trimSessionsForSave } from './store'
 import type { ChatStreamOptions, ChatStreamResult } from './llm/types'
 import { chatStream } from './llm'
+import type { AgentTask } from '../../shared/protocol'
 
 export type SessionChatFn = (opts: ChatStreamOptions) => Promise<ChatStreamResult>
 
 export interface SessionRunnerOptions {
   /** 该会话的工具执行器工厂：必须把调用包进它的身份里（见模块注释）。 */
-  makeExecutor: (sessionId: string) => (name: string, args: Record<string, unknown>) => Promise<unknown>
+  makeExecutor: (sessionId: string) => (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>
   getConfig: () => unknown
   emit: (sessionId: string, event: Record<string, unknown>) => void
   makeSession?: () => AgentSession
   /** 后台会话使用的标签：默认取当前活动标签。 */
   getActiveTabId?: () => number | null
+  getTaskTabId?: (callerId: string) => number | undefined
   /** 每次运行开始/结束时回调，用于把会话绑定到标签（协作锁按 caller 记账）。 */
   onStart?: (callerId: string, tabId?: number) => void
   onEnd?: (callerId: string) => void
+  cancelTools?: (callerId: string) => void
+  onTasksChanged?: () => void
   chatFn?: SessionChatFn
   load?: () => AgentSession[]
   save?: (sessions: AgentSession[]) => void
@@ -97,11 +101,27 @@ export class BackgroundSessionRunner {
 
   /** 当前正在跑的后台会话 id（用于 UI 显示"N 个 agent 运行中"）。 */
   runningIds(): string[] {
-    return [...this.running.keys()]
+    return [...this.running.values()].filter(entry => entry.runtime.isRunning).map(entry => entry.sessionId)
   }
 
   isRunning(sessionId: string): boolean {
-    return this.running.has(sessionId)
+    return this.running.get(sessionId)?.runtime.isRunning ?? false
+  }
+
+  listTasks(): AgentTask[] {
+    return [...this.running.values()].flatMap(({ sessionId, runtime }) =>
+      runtime.listTasks().map(task => ({ ...task, backgroundSessionId: sessionId }))
+    )
+  }
+
+  setTaskPaused(sessionId: string, taskId: string, paused: boolean): boolean {
+    return this.running.get(sessionId)?.runtime.setTaskPaused(taskId, paused) ?? false
+  }
+
+  private finishIfIdle(id: string, runtime: AgentRuntime): void {
+    if (runtime.isRunning || runtime.listTasks().length || this.running.get(id)?.runtime !== runtime) return
+    this.running.delete(id)
+    this.options.emit(id, { kind: 'done', text: '' })
   }
 
   /**
@@ -110,7 +130,7 @@ export class BackgroundSessionRunner {
    */
   start(text: string, sessionId?: string): { ok: true; sessionId: string } | { ok: false; error: string } {
     const id = sessionId ?? this.options.makeSession?.().id ?? makeSession().id
-    if (this.running.has(id)) return { ok: false, error: '该会话已经在运行' }
+    if (this.running.has(id)) return { ok: false, error: '该后台会话有未完成的任务' }
 
     const load = this.options.load ?? loadAgentSessions
     const save = this.options.save ?? saveAgentSessions
@@ -118,7 +138,7 @@ export class BackgroundSessionRunner {
     const existing = all.find((session) => session.id === id)
     const session: AgentSession = existing ?? { ...(this.options.makeSession?.() ?? makeSession()), id }
 
-    const runtime = new AgentRuntime(
+    const runtime: AgentRuntime = new AgentRuntime(
       this.options.makeExecutor(id) as never,
       this.options.getConfig as never,
       (event) => {
@@ -132,10 +152,16 @@ export class BackgroundSessionRunner {
       (this.options.chatFn ?? chatStream) as never,
       {
         getActiveTabId: this.options.getActiveTabId,
+        getTaskTabId: () => this.options.getTaskTabId?.(sessionCallerId(id)),
         isToolAvailable: this.options.isToolAvailable,
         // 把这次运行绑定到标签：协作锁按 caller 记账，后台会话也要有自己的绑定
         onRunStart: (tabId) => this.options.onStart?.(sessionCallerId(id), tabId),
         onRunEnd: () => this.options.onEnd?.(sessionCallerId(id)),
+        cancelTools: () => this.options.cancelTools?.(sessionCallerId(id)),
+        onTasksChanged: () => {
+          this.options.onTasksChanged?.()
+          queueMicrotask(() => this.finishIfIdle(id, runtime))
+        },
         // 每个后台实例只看见自己那一个会话
         load: () => [structuredClone(session)],
         loadWithMeta: () => ({ sessions: [structuredClone(session)], truncatedIds: new Set<string>() }),
@@ -158,10 +184,7 @@ export class BackgroundSessionRunner {
           text: `后台会话失败：${(error as Error)?.message ?? String(error)}`
         })
       })
-      .finally(() => {
-        this.running.delete(id)
-        this.options.emit(id, { kind: 'done', text: '' })
-      })
+      .finally(() => this.finishIfIdle(id, runtime))
 
     return { ok: true, sessionId: id }
   }
@@ -175,7 +198,7 @@ export class BackgroundSessionRunner {
   abortAll(): void {
     for (const entry of this.running.values()) {
       try {
-        entry.runtime.abort()
+        entry.runtime.abortForEmergency()
       } catch {
         /* 单个失败不影响其它 */
       }

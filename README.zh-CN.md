@@ -73,7 +73,8 @@ Duplex 是一个真正的桌面浏览器，同时为人和 AI 设计。AI 在你
 
 - **一个真正的浏览器** —— 多标签、地址栏搜索（百度 / Bing / Google）、前进 / 后退 / 刷新、加载状态、主题、壁纸起始页、可自定义快捷键、完整书签管理与会话恢复。
 - **人机协作（以人为先）** —— 每个 AI 任务绑定在自己的标签上。你滚动、输入或聚焦时，AI 继续读取但暂停该页的修改；状态条列出人工接管的页面，点一下即可逐页交还。
-- **25 个浏览器工具** —— `snapshot` 把页面压缩成带 `[eN]` ref 的紧凑 DOM 大纲；读取、点击与输入都走进程内执行（`executeJavaScript` / `sendInputEvent`），动作本身不再需要 DevTools 附着——元素定位仍经 Playwright（CDP）。支持 iframe、开放 shadow DOM 与可取消等待。
+- **26 个浏览器工具**。`snapshot` 返回带元素编号的 DOM 大纲，`read_value` 读回字段内容，点击和输入由 Playwright 等浏览器接口执行。支持 iframe 定位、开放 Shadow DOM 和可取消等待。
+- **按任务暂停内置 AI**。在 AI 侧栏的任务列表中，可以分别暂停或恢复当前、排队和后台任务。恢复时 AI 会先收到检查页面状态的指令。
 - **面板驱动的 agent 控制** —— Codex 与 Claude Code 只在面板启动或续接的这一次调用中获得 MCP 服务；opencode 使用专用 `duplex` agent。独立 agent 拿不到浏览器控制权，也不会自行打开 Duplex。
 - **内置模型** —— 接入任意 OpenAI 兼容服务商（DeepSeek、Kimi、Qwen、GLM、Ollama 等），可从 opencode 导入配置，让浏览器通过工具与 skills 自己工作。
 - **可见的操作** —— 光标环、元素高亮与状态条展示 AI 正在做什么；页面标注允许你画框、圈、箭头或点选并附上问题。
@@ -221,6 +222,7 @@ node C:\path\to\Duplex\dist-bridge\index.cjs
 | `navigate` / `search` / `history` | 打开网址（非 URL 自动转为搜索）、搜索（默认百度，可选 Bing / Google）、后退 / 前进 / 刷新 |
 | `snapshot` | 页面文本化——紧凑 DOM 大纲，可交互元素带 `[eN]` ref |
 | `get_html` / `query` | 原始 HTML，或按 CSS 选择器查询元素详情 |
+| `read_value` | 读取输入框、文本域的当前值或编辑区的显示文本。较长内容可按 `nextOffset` 分段读取。 |
 | `screenshot` | 可视区域 PNG 截图（供多模态模型） |
 | `click` / `dblclick` / `hover` | 走 Playwright 的单击 / 双击 / 悬停；`target` 支持 `eN` ref 或 CSS 选择器，操作会等待元素可交互 |
 | `type` / `press` | 输入文本（可附带回车提交）与按键，支持 `Control+A` 等组合键 |

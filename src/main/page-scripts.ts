@@ -106,7 +106,8 @@ export function buildSnapshotScript(actorTag?: string): string {
 
     const role = el.getAttribute('role');
     const ariaLabel = el.getAttribute('aria-label');
-    const interactive = INTERACTIVE.has(tag) || !!role;
+    const editable = el.isContentEditable && !el.parentElement?.isContentEditable;
+    const interactive = INTERACTIVE.has(tag) || !!role || editable;
     const hasId = !!el.id;
     const childEls = Array.from(el.children);
     const leaf = childEls.length === 0;
@@ -139,6 +140,17 @@ export function buildSnapshotScript(actorTag?: string): string {
         if (href) line += ' href="' + clean(href, 120) + '"';
       } else if (tag === 'IFRAME') {
         line += ' src="' + clean(el.getAttribute('src'), 120) + '"';
+      }
+      if (editable) line += ' contenteditable';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || editable) {
+        const root = el.getRootNode();
+        const labelledBy = (el.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean)
+          .map(id => root.getElementById(id)?.textContent || '').join(' ');
+        const nativeLabel = Array.from(el.labels || []).map(label => label.textContent).join(' ');
+        const label = clean(labelledBy, 100) || clean(ariaLabel, 100) || clean(nativeLabel, 100);
+        if (label) line += ' label=' + JSON.stringify(label);
+        const group = clean(el.closest('fieldset')?.querySelector(':scope > legend')?.textContent, 100);
+        if (group) line += ' group=' + JSON.stringify(group);
       }
       if (role) line += ' role=' + role;
       if (el.disabled) line += ' [disabled]';

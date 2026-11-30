@@ -145,8 +145,9 @@ export class MultiAgentArbiter {
   async requestNavigation(
     actorId: string,
     tabId: number,
-    options: { timeoutMs?: number; force?: boolean } = {}
+    options: { timeoutMs?: number; force?: boolean; signal?: AbortSignal } = {}
   ): Promise<NavigateDecision> {
+    options.signal?.throwIfAborted()
     const startedAt = this.now()
     const timeoutMs = options.timeoutMs ?? this.navTimeoutMs
     if (options.force) {
@@ -163,6 +164,7 @@ export class MultiAgentArbiter {
         return { ok: true, waitedMs: this.now() - startedAt, preempted, timedOut: true }
       }
       await this.sleep(this.pollMs)
+      options.signal?.throwIfAborted()
     }
     return { ok: true, waitedMs: this.now() - startedAt, preempted: [], timedOut: false }
   }

@@ -192,3 +192,11 @@ export interface ContentBounds {
   width: number
   height: number
 }
+
+export interface AgentTask {
+  id: string
+  text: string
+  paused: boolean
+  running?: true
+  backgroundSessionId?: string
+}

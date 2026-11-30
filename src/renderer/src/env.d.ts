@@ -1,4 +1,4 @@
-import type { BrowserDataSnapshot, ChatSendResult, CollaborationState, ContentBounds, DownloadRecord, ExternalSessionState, LoadErrorInfo, MirrorEvent, SessionSummary, TabInfo } from '../../shared/protocol'
+import type { AgentTask, BrowserDataSnapshot, ChatSendResult, CollaborationState, ContentBounds, DownloadRecord, ExternalSessionState, LoadErrorInfo, MirrorEvent, SessionSummary, TabInfo } from '../../shared/protocol'
 import type { PermissionAnswer, PermissionAskRequest } from '../../shared/permissions'
 import type { LlmProtocol } from '../../shared/llm'
 import type { FeatureInfo, FeatureStatusEntry } from '../../shared/features'
@@ -149,6 +149,9 @@ interface CobrowseApi {
   }>
   onAgent(cb: (ev: MirrorEvent & { info?: string }) => void): () => void
   agentSend(text: string, options?: { interrupt?: boolean }): Promise<{ ok: boolean; error?: string }>
+  agentTasks(): Promise<AgentTask[]>
+  agentPauseTask(id: string, paused: boolean, backgroundSessionId?: string): Promise<boolean>
+  onAgentTasks(callback: (tasks: AgentTask[]) => void): () => void
   agentAbort(): Promise<unknown>
   agentReset(): Promise<unknown>
   agentNewSession(): Promise<{ ok: boolean; error?: string }>

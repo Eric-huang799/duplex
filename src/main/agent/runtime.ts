@@ -10,6 +10,8 @@ import { skillsPromptSection } from './skills'
 import { buildOpenAiTools } from './tools-schema'
 import { loadAgentSessionsWithMeta, saveAgentSessions, type AgentSession } from './store'
 import type { ToolExecutor, ToolResult } from '../tool-handlers'
+import type { AgentTask } from '../../shared/protocol'
+import { TASK_PAUSE_REASON } from '../interrupt'
 
 export interface AgentUiEvent {
   kind: 'text' | 'tool' | 'session'
@@ -30,7 +32,7 @@ const SYSTEM_PROMPT = `你是 Duplex 浏览器的内置操作 agent。你可以�
 工作规则：
 - 用 snapshot 查看页面结构（这是你的主要“眼睛”）：它返回紧凑的 DOM 大纲，可交互元素带 [eN] ref。
 - 用 click/type/hover/dblclick/drag 等工具操作元素时，target 可以是 ref（如 "e12"）或 CSS 选择器。ref 在页面导航后失效，需要重新 snapshot。
-- 需要更多细节时用 query（查选择器）或 get_html（读源码）；页面动态内容多时可用 wait 等待元素/文本出现。
+- 需要更多细节时用 query（查选择器）或 get_html（读源码）；读取输入框完整值用 read_value，并按 nextOffset 继续读取。页面动态内容多时可用 wait 等待元素/文本出现。
 - 需要搜索时用 search 工具；已知网址用 navigate。
 - 页面加载慢是正常的；需要时用 wait。
 - 每完成一个关键步骤后再决定下一步，不要臆测页面内容——先读（snapshot）再操作。
@@ -137,8 +139,10 @@ class ToolArgsAbortError extends Error {}
 
 export interface AgentDeps {
   getActiveTabId?: () => number | null
+  getTaskTabId?: () => number | undefined
   onRunStart?: (tabId?: number, opts?: { fromQueue?: boolean }) => void
   onRunEnd?: () => void
+  onTasksChanged?: (tasks: AgentTask[]) => void
   cancelTools?: () => void
   /** Injectable for tests; defaults to the on-disk store. */
   load?: () => AgentSession[]
@@ -153,6 +157,15 @@ export interface AgentDeps {
 
 /** Constant partID so the one-time truncation notice is never duplicated. */
 const TRUNCATION_NOTICE_PART_ID = 'sys-history-truncated'
+
+type QueuedTaskEntry = AgentTask & { sessionId: string; tabId?: number; started?: true; needsObservation?: true }
+
+const BROWSER_WRITES = new Set([
+  'new_tab', 'close_tab', 'navigate', 'history', 'search', 'click', 'dblclick',
+  'type', 'press', 'scroll', 'hover', 'drag', 'select_option', 'upload', 'annotation_mode', 'evaluate'
+])
+const OBSERVATION_TOOLS = new Set(['snapshot', 'query', 'get_html', 'read_value'])
+const RESUME_DISCOVERY_TOOLS = new Set(['list_tabs', 'wait', 'get_console', 'screenshot'])
 
 export class AgentRuntime {
   private sessions: AgentSession[]
@@ -170,7 +183,8 @@ export class AgentRuntime {
   /** Pending 60ms-later auto-send of the next queued message (cancelled by abort). */
   private autoSendTimer: ReturnType<typeof setTimeout> | null = null
   /** Messages sent while the agent was busy — auto-sent after the current run. */
-  private queued: Array<{ text: string; tabId?: number }> = []
+  private queued: QueuedTaskEntry[] = []
+  private activeTask: QueuedTaskEntry | null = null
   private annotationContext: string[] = []
   private activeDone: Promise<void> | null = null
   private finishRun: (() => void) | null = null
@@ -363,6 +377,7 @@ export class AgentRuntime {
     const idx = this.sessions.findIndex((x) => x.id === id)
     if (idx < 0) return { ok: false, error: '会话不存在' }
     this.sessions.splice(idx, 1)
+    this.queued = this.queued.filter(task => task.sessionId !== id)
     if (this.currentId === id) {
       if (this.sessions.length === 0) this.sessions.push(this.makeSession())
       this.activateSession(this.sessions[0])
@@ -375,9 +390,10 @@ export class AgentRuntime {
   private activateSession(s: AgentSession): void {
     if (this.autoSendTimer) clearTimeout(this.autoSendTimer)
     this.autoSendTimer = null
-    this.queued.length = 0
+    this.discardUnpausedQueuedTasks()
     this.annotationContext.length = 0
     this.currentId = s.id
+    this.notifyQueuedTasks()
     this.messages = s.messages
     this.uiLog = s.uiEvents
     this.bumpSeq()
@@ -407,15 +423,89 @@ export class AgentRuntime {
     this.newSession()
   }
 
+  listQueuedTasks(): AgentTask[] {
+    return this.queued.filter(task => task.sessionId === this.currentId)
+      .map(({ id, text, paused }) => ({ id, text, paused }))
+  }
+
+  listTasks(): AgentTask[] {
+    const queued = this.listQueuedTasks()
+    const active = this.activeTask
+    if (!active || queued.some(task => task.id === active.id)) return queued
+    return [{ id: active.id, text: active.text, paused: false, running: true }, ...queued]
+  }
+
+  setTaskPaused(id: string, paused: boolean): boolean {
+    if (this.queued.some(task => task.id === id && task.sessionId === this.currentId)) {
+      return this.setQueuedTaskPaused(id, paused)
+    }
+    if (!paused || this.activeTask?.id !== id || !this.abortCtl || this.abortCtl.signal.aborted) return false
+    this.queued.unshift({
+      ...this.activeTask,
+      tabId: this.deps?.getTaskTabId?.() ?? this.activeTask.tabId,
+      paused: true,
+      started: true
+    })
+    this.abortCtl.abort(TASK_PAUSE_REASON)
+    this.deps?.cancelTools?.()
+    this.notifyQueuedTasks()
+    return true
+  }
+
+  setQueuedTaskPaused(id: string, paused: boolean): boolean {
+    const task = this.queued.find(item => item.id === id && item.sessionId === this.currentId)
+    if (!task) return false
+    task.paused = paused
+    this.notifyQueuedTasks()
+    if (!paused && !this.running) {
+      this.stopRequested = false
+      this.scheduleQueuedSend()
+    }
+    return true
+  }
+
+  private notifyQueuedTasks(): void {
+    this.deps?.onTasksChanged?.(this.listTasks())
+  }
+
+  private discardUnpausedQueuedTasks(): number {
+    const previousLength = this.queued.length
+    this.queued = this.queued.filter(task => task.sessionId !== this.currentId || task.paused)
+    return previousLength - this.queued.length
+  }
+
+  private scheduleQueuedSend(): void {
+    if (this.autoSendTimer || this.running || this.stopRequested ||
+        !this.queued.some(task => task.sessionId === this.currentId && !task.paused)) return
+    this.autoSendTimer = setTimeout(() => {
+      this.autoSendTimer = null
+      if (this.running || this.stopRequested) return
+      const index = this.queued.findIndex(task => task.sessionId === this.currentId && !task.paused)
+      if (index < 0) return
+      const [next] = this.queued.splice(index, 1)
+      const restoreIfInterrupted = (): void => {
+        if (next.started) this.queued.unshift({ ...next, paused: true })
+        this.notifyQueuedTasks()
+      }
+      void this.send(next.text, { fromQueue: true, tabId: next.tabId, task: next })
+        .then((result) => { if (!result.ok) restoreIfInterrupted() })
+        .catch((error: unknown) => {
+          restoreIfInterrupted()
+          console.error('[agent] queued message failed to send:', error)
+          this.emit({ kind: 'session', status: 'error', error: (error as Error)?.message ?? String(error) })
+        })
+    }, 60)
+  }
+
   abort(): void {
     const hadPendingAutoSend = this.autoSendTimer !== null
     if (this.autoSendTimer) {
       clearTimeout(this.autoSendTimer)
       this.autoSendTimer = null
     }
-    const dropped = this.queued.length
     this.stopRequested = true
-    this.queued.length = 0
+    const dropped = this.discardUnpausedQueuedTasks()
+    this.notifyQueuedTasks()
     this.abortCtl?.abort()
     this.deps?.cancelTools?.()
     if (this.running || hadPendingAutoSend) {
@@ -437,6 +527,7 @@ export class AgentRuntime {
     }
     this.stopRequested = true
     this.queued.length = 0
+    this.notifyQueuedTasks()
     this.abortCtl?.abort()
     this.deps?.cancelTools?.()
   }
@@ -574,7 +665,7 @@ export class AgentRuntime {
    */
   async send(
     text: string,
-    opts?: { fromQueue?: boolean; tabId?: number; interrupt?: boolean }
+    opts?: { fromQueue?: boolean; tabId?: number; interrupt?: boolean; task?: QueuedTaskEntry }
   ): Promise<{ ok: boolean; error?: string }> {
     const tabId = opts?.tabId ?? this.deps?.getActiveTabId?.() ?? undefined
     if (opts?.interrupt && this.running) {
@@ -585,11 +676,13 @@ export class AgentRuntime {
     if (this.running) {
       // busy: queue the message and let the user see it — it will be sent
       // automatically when the current run finishes
-      this.queued.push({ text, tabId })
+      const id = `q${++this.seq}`
+      this.queued.push({ id, text, tabId, sessionId: this.currentId, paused: false })
+      this.notifyQueuedTasks()
       this.emit({
         kind: 'text',
         role: 'user',
-        partID: `q${++this.seq}`,
+        partID: id,
         text: `${text}\n\n（已排队：将在当前任务完成后自动发送）`,
         done: true
       })
@@ -621,8 +714,15 @@ export class AgentRuntime {
       (cfg as typeof cfg & { idleTimeoutMs?: number }).idleTimeoutMs ?? 120_000
     this.running = true
     this.stopRequested = false
+    this.activeTask = opts?.task ?? { id: `run${++this.seq}`, text, tabId, sessionId: this.currentId, paused: false }
+    let mustObserveBeforeWriting = this.activeTask.needsObservation === true
     const ctl = new AbortController()
     this.abortCtl = ctl
+    const pausedToolResult = (): string | undefined =>
+      this.queued.some(task => task.id === this.activeTask?.id && task.sessionId === this.currentId)
+        ? '（任务已暂停，已发出的操作结果待确认）'
+        : undefined
+    this.notifyQueuedTasks()
     this.activeDone = new Promise<void>((resolve) => { this.finishRun = resolve })
     this.deps?.onRunStart?.(tabId, { fromQueue: opts?.fromQueue })
     // global watchdog: a run must never leave the panel stuck on "working"
@@ -655,7 +755,12 @@ export class AgentRuntime {
     if (this.messages[0]?.role === 'system') {
       this.messages[0] = { role: 'system', content: buildSystemPrompt() }
     }
-    this.messages.push({ role: 'user', content: text })
+    this.messages.push({
+      role: 'user',
+      content: opts?.task?.started
+        ? `我已恢复这个任务：\n${text}\n请先重新观察页面并核对上一步结果。已发出的操作可能已经生效，确认结果后再继续，避免重复执行。`
+        : text
+    })
     if (echo) {
       this.emit({ kind: 'text', role: 'user', partID: `u${++this.seq}`, text, done: true })
     }
@@ -691,10 +796,12 @@ export class AgentRuntime {
           authSource: cfg.authSource,
           allowCustomHost: cfg.allowCustomHost,
           onTextDelta: (d) => {
+            if (ctl.signal.aborted) return
             acc += d
             this.emit({ kind: 'text', role: 'assistant', partID, text: stripThink(acc), done: false })
           }
         })
+        if (ctl.signal.aborted) break
         if (assistantText && assistantText !== acc) {
           acc = assistantText
         }
@@ -764,12 +871,21 @@ export class AgentRuntime {
           let resultText = ''
           let isErr = false
           try {
-            const res = await this.awaitWithAbort(
-              this.executeTool(call.function.name, args),
-              ctl.signal
-            )
-            resultText = extractResultText(res)
-            isErr = !!res.isError
+            const name = call.function.name
+            const observation = OBSERVATION_TOOLS.has(name)
+            if (mustObserveBeforeWriting && !observation && !RESUME_DISCOVERY_TOOLS.has(name)) {
+              resultText = '上一步结果待确认。恢复后请先读取任务页面，再决定是否继续修改或提交。'
+              isErr = true
+            } else {
+              if (BROWSER_WRITES.has(name) && this.activeTask) this.activeTask.needsObservation = true
+              const res = await this.awaitWithAbort(this.executeTool(name, args, ctl.signal), ctl.signal)
+              resultText = extractResultText(res)
+              isErr = !!res.isError
+              if (!isErr && observation && this.activeTask) {
+                this.activeTask.needsObservation = undefined
+                mustObserveBeforeWriting = false
+              }
+            }
           } catch (e) {
             const stopped =
               e instanceof AbortedOperationError ||
@@ -785,7 +901,7 @@ export class AgentRuntime {
                 callID: call.id,
                 status: 'error',
                 input: args,
-                output: '（操作已停止）'
+                output: pausedToolResult() ?? '（操作已停止）'
               })
               throw new AbortedOperationError()
             }
@@ -845,7 +961,7 @@ export class AgentRuntime {
         this.emit({ kind: 'session', status: 'error', error: msg })
         sessionError = true
       } else if (err?.name === 'AbortError' || ctl.signal.aborted) {
-        this.patchIncompleteToolCalls()
+        this.patchIncompleteToolCalls(pausedToolResult())
       } else if (e instanceof ToolArgsAbortError) {
         // The turn dies mid-tool-call: without patching, the assistant message
         // keeps `tool_calls` with no matching `tool` messages, which is an
@@ -868,6 +984,8 @@ export class AgentRuntime {
       this.flushAnnotationContext()
       this.running = false
       this.abortCtl = null
+      this.activeTask = null
+      this.notifyQueuedTasks()
       this.deps?.onRunEnd?.()
       this.finishRun?.()
       this.finishRun = null
@@ -879,29 +997,10 @@ export class AgentRuntime {
       if (this.stopRequested) {
         // a stopped run never auto-resends, including messages queued in the
         // small window between abort() and this finally
-        this.queued.length = 0
-      } else if (this.queued.length > 0) {
-        // auto-send the next queued message (if any)
-        this.autoSendTimer = setTimeout(() => {
-          this.autoSendTimer = null
-          if (this.stopRequested) {
-            this.queued.length = 0
-            return
-          }
-          // a manual run started in the meantime; its finally pumps the queue
-          if (this.running) return
-          const next = this.queued.shift()
-          if (next) {
-            void this.send(next.text, { fromQueue: true, tabId: next.tabId }).catch((e) => {
-              console.error('[agent] queued message failed to send:', e)
-              this.emit({
-                kind: 'session',
-                status: 'error',
-                error: (e as Error)?.message ?? String(e)
-              })
-            })
-          }
-        }, 60)
+        this.discardUnpausedQueuedTasks()
+        this.notifyQueuedTasks()
+      } else {
+        this.scheduleQueuedSend()
       }
     }
     return { ok: true }

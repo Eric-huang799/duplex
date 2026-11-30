@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { AgentRuntime, type AgentDeps } from '../src/main/agent/runtime'
 
 const config = () => ({ baseUrl: 'http://x/v1', apiKey: '', model: 'm', protocol: 'openai-chat' as const, authType: 'key' as const, providerName: 'test' })
@@ -72,6 +72,133 @@ describe('built-in task context', () => {
     expect(rt.newSession()).toEqual({ ok: true })
     await new Promise(r => setTimeout(r, 100))
     expect(calls).toBe(1)
+  })
+
+  it('holds a paused queued instruction while an unpaused instruction runs, then resumes only on request', async () => {
+    let release!: () => void
+    const firstRun = new Promise<void>(resolve => { release = resolve })
+    const started: string[] = []
+    const rt = new AgentRuntime(async () => ({ content: [] }), config, () => undefined,
+      (async (request: { messages: Array<{ role: string; content: string }> }) => {
+        started.push(request.messages.filter(message => message.role === 'user').at(-1)!.content)
+        if (started.length === 1) await firstRun
+        return { text: 'done', toolCalls: [] }
+      }) as never,
+      { load: () => [], save: () => undefined })
+
+    const running = rt.send('running')
+    await rt.send('hold me')
+    await rt.send('keep going')
+    const [paused, unpaused] = rt.listQueuedTasks()
+    expect(rt.setQueuedTaskPaused(paused.id, true)).toBe(true)
+    expect(rt.listQueuedTasks()).toEqual([{ ...paused, paused: true }, unpaused])
+    release()
+    await running
+    await vi.waitFor(() => expect(started).toEqual(['running', 'keep going']))
+    expect(rt.listQueuedTasks()).toEqual([{ ...paused, paused: true }])
+
+    expect(rt.setQueuedTaskPaused(paused.id, false)).toBe(true)
+    await vi.waitFor(() => expect(started).toEqual(['running', 'keep going', 'hold me']))
+    expect(rt.listQueuedTasks()).toEqual([])
+  })
+
+  it('pauses a running task including its browser read and resumes it with a recheck instruction', async () => {
+    let startedRead!: () => void
+    const ready = new Promise<void>(resolve => { startedRead = resolve })
+    let stopRead!: () => void
+    const stopped = new Promise<void>(resolve => { stopRead = resolve })
+    const requests: string[] = []
+    const startTabs: Array<number | undefined> = []
+    const events: Array<{ kind?: string; output?: string }> = []
+    const rt = new AgentRuntime(async () => { startedRead(); await stopped; return { content: [] } }, config, event => events.push(event),
+      (async (request: { messages: Array<{ role: string; content: string }> }) => {
+        requests.push(request.messages.filter(message => message.role === 'user').at(-1)!.content)
+        return requests.length === 1
+          ? { text: '', toolCalls: [{ id: 'read1', type: 'function', function: { name: 'wait', arguments: '{}' } }] }
+          : { text: 'done', toolCalls: [] }
+      }) as never,
+      { load: () => [], save: () => undefined, cancelTools: stopRead, getTaskTabId: () => 9,
+        onRunStart: tabId => startTabs.push(tabId) })
+
+    const running = rt.send('Finish the open form', { tabId: 1 })
+    await ready
+    const [task] = rt.listTasks()
+    expect(task.running).toBe(true)
+    await rt.send('Independently inspect the second form')
+    expect(rt.setTaskPaused(task.id, true)).toBe(true)
+    await running
+    expect(events.some(event => event.kind === 'tool' && event.output?.includes('结果待确认'))).toBe(true)
+    await vi.waitFor(() => expect(requests).toEqual(['Finish the open form', 'Independently inspect the second form']))
+    expect(rt.listTasks()).toEqual([{ id: task.id, text: 'Finish the open form', paused: true }])
+
+    expect(rt.setTaskPaused(task.id, false)).toBe(true)
+    await vi.waitFor(() => expect(requests).toHaveLength(3))
+    expect(requests[2]).toContain('Finish the open form')
+    expect(requests[2]).toContain('先重新观察')
+    expect(startTabs).toEqual([1, undefined, 9])
+    expect(rt.listTasks()).toEqual([])
+  })
+
+  it('passes cancellation to a browser action that is still preparing to run', async () => {
+    let ready!: () => void
+    const preparing = new Promise<void>(resolve => { ready = resolve })
+    let browserReady!: () => void
+    const preparation = new Promise<void>(resolve => { browserReady = resolve })
+    let dispatched = false
+    const rt = new AgentRuntime(async (_name, _args, signal) => {
+      ready()
+      await preparation
+      if (!signal?.aborted) dispatched = true
+      return { content: [] }
+    }, config, () => undefined,
+    (async () => ({ text: '', toolCalls: [{ id: 'click', type: 'function', function: { name: 'click', arguments: '{}' } }] })) as never,
+    { load: () => [], save: () => undefined })
+
+    const running = rt.send('Save the form')
+    await preparing
+    expect(rt.setTaskPaused(rt.listTasks()[0].id, true)).toBe(true)
+    browserReady()
+    await running
+    expect(dispatched).toBe(false)
+  })
+
+  it.each([false, true])('blocks a repeated click until the resumed task has observed the page (tool returned: %s)', async (toolReturned) => {
+    let clicked!: () => void
+    const firstClick = new Promise<void>(resolve => { clicked = resolve })
+    let waitingForModel!: () => void
+    const modelWaiting = new Promise<void>(resolve => { waitingForModel = resolve })
+    const operations: string[] = []
+    let modelTurn = 0
+    const rt = new AgentRuntime(async (name, _args, signal) => {
+      operations.push(name)
+      if (operations.length === 1) {
+        clicked()
+        if (!toolReturned) await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }))
+      }
+      return { content: [] }
+    }, config, () => undefined, (async ({ signal }: { signal: AbortSignal }) => {
+      if (toolReturned && modelTurn === 1) {
+        modelTurn++
+        waitingForModel()
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+        return { text: 'interrupted', toolCalls: [] }
+      }
+      const tools = ['click', 'click', 'snapshot']
+      const turn = modelTurn++
+      const name = tools[toolReturned && turn > 1 ? turn - 1 : turn]
+      return name ? { text: '', toolCalls: [{ id: `tool${modelTurn}`, type: 'function', function: { name, arguments: '{}' } }] }
+        : { text: 'done', toolCalls: [] }
+    }) as never, { load: () => [], save: () => undefined })
+
+    const running = rt.send('Submit the record')
+    await firstClick
+    if (toolReturned) await modelWaiting
+    const [task] = rt.listTasks()
+    expect(rt.setTaskPaused(task.id, true)).toBe(true)
+    await running
+    expect(rt.setTaskPaused(task.id, false)).toBe(true)
+    await vi.waitFor(() => expect(modelTurn).toBe(toolReturned ? 5 : 4))
+    expect(operations).toEqual(['click', 'snapshot'])
   })
 
   it('adds an annotation at a turn boundary without mutating the in-flight model request', async () => {

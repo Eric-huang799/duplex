@@ -167,6 +167,10 @@ body {
 }
 
 .composer-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+.agent-task-list { list-style: none; margin: 0; padding: 4px 10px; max-height: 9rem; overflow: auto; }
+.agent-task-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0; }
+.agent-task-list span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-task-list button { flex-shrink: 0; }
 
 /* ---------- tab bar ---------- */
 
