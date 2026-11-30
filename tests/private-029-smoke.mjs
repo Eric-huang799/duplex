@@ -34,11 +34,13 @@ const fixture = (pathname) => `<!doctype html><meta charset="utf-8"><title>Priva
 <input id="limited" oninput="this.value=this.value.slice(0,3)" onkeydown="if(event.key==='Enter') this.dataset.submitted='yes'"><input id="secret" type="password" value="fixture-only">
 <script>window.trustedWheels=0;window.addEventListener('wheel',e=>{if(e.isTrusted)window.trustedWheels++},{passive:true});</script>`
 
-const recordFixture = (saved, value) => `<!doctype html><meta charset="utf-8"><title>Delivery record</title>
-<h1>Delivery record</h1>${saved ? '<p role="status">Delivery record saved</p>' : ''}
-<form method="post" action="/record"><label for="delivery-note">Delivery note</label>
+const recordFixture = (saved, value, title = 'Delivery record', action = '/record') => `<!doctype html><meta charset="utf-8"><title>${title}</title>
+<h1>${title}</h1>${saved ? '<p role="status">Delivery record saved</p>' : ''}
+<form method="post" action="${action}"><label for="delivery-note">Delivery note</label>
 <textarea id="delivery-note" name="notes">${value.replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</textarea>
 <button>Save delivery record</button></form>`
+
+const batchRecords = new Map(['/batch/record-a', '/batch/record-b'].map(path => [path, { value: '', writes: 0 }]))
 
 const frameFixtures = {
   '/frames': '<title>Embedded delivery editor</title><label>Outer code <input id="code" value="outer"></label><iframe id="editor" title="Delivery editor" src="/frame-shell"></iframe>',
@@ -196,14 +198,29 @@ try {
       response.end(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\ndata: [DONE]\n\n`)
       return
     }
-    if (url.pathname === '/record' && request.method === 'POST') {
+    const batchRecord = batchRecords.get(url.pathname)
+    if ((url.pathname === '/record' || batchRecord) && request.method === 'POST') {
       let body = ''
       for await (const chunk of request) body += chunk
-      savedNotes = (new URLSearchParams(body).get('notes') ?? '').replaceAll('\r\n', '\n')
-      response.writeHead(303, { location: '/record?saved=1' }).end()
+      const value = (new URLSearchParams(body).get('notes') ?? '').replaceAll('\r\n', '\n')
+      if (batchRecord) { batchRecord.value = value; batchRecord.writes++ }
+      else savedNotes = value
+      response.writeHead(303, { location: `${url.pathname}?saved=1` }).end()
       return
     }
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+    if (url.pathname === '/batch') {
+      const first = url.searchParams.get('page') !== '2'
+      response.end(first
+        ? '<h1>Deliveries page 1</h1><a href="/batch/record-a">Record A</a> <a href="/batch?page=2">Next page</a>'
+        : '<h1>Deliveries page 2</h1><a href="/batch/record-b">Record B</a>')
+      return
+    }
+    if (batchRecord) {
+      const title = url.pathname.endsWith('-a') ? 'Record A' : 'Record B'
+      response.end(recordFixture(url.searchParams.has('saved'), batchRecord.value, title, url.pathname))
+      return
+    }
     if (url.pathname === '/visual') { response.end(visualFixture); return }
     if (Object.hasOwn(frameFixtures, url.pathname)) {
       const isolated = url.pathname === '/frames'
@@ -387,6 +404,50 @@ try {
       throw new Error(`${stage}: ${error.message}`, { cause: error })
     } finally {
       await panel(`window.cobrowse.tabAction({type:'closeTab',tabId:${recordTab}})`)
+    }
+  })
+  await check('follows pagination and saves distinct delivery notes exactly once per record', async () => {
+    const batch = await mcp('mcp:batch-records')
+    const tabId = JSON.parse(await batch.read('new_tab', { url: `${base}/batch` })).tabId
+    const saved = new Set()
+    try {
+      for (let pageNumber = 1; pageNumber <= 2; pageNumber++) {
+        const listing = await batch.read('snapshot')
+        assert.match(listing, new RegExp(`Deliveries page ${pageNumber}`))
+        const match = listing.match(/\[([^\]]+)\] <a> href="([^"\n]+)" "(Record [AB])"/)
+        assert.ok(match, listing)
+        const [, link, href, name] = match
+        assert.equal(saved.has(href), false)
+        const listingUrl = listing.split('\n')[0].slice('url: '.length)
+        await batch.read('click', { target: link })
+        assert.equal(JSON.parse(await batch.read('wait', { text: 'Delivery note', timeout: 5000 })).found, true)
+        const form = await batch.read('snapshot')
+        assert.match(form, new RegExp(`title: ${name}`))
+        const field = form.match(/\[([^\]]+)\] <textarea[^\n]*label="Delivery note"/)?.[1]
+        const save = form.match(/\[([^\]]+)\] <button> "Save delivery record"/)?.[1]
+        assert.ok(field && save, form)
+        const value = `${name} 交付备注`
+        await batch.read('type', { target: field, text: value })
+        await batch.read('click', { target: save })
+        assert.equal(JSON.parse(await batch.read('wait', { text: 'Delivery record saved', timeout: 5000 })).found, true)
+        await batch.read('navigate', { url: new URL(href, listingUrl).href })
+        const reopen = await batch.read('snapshot')
+        const reopenedField = reopen.match(/\[([^\]]+)\] <textarea[^\n]*label="Delivery note"/)?.[1]
+        assert.ok(reopenedField, reopen)
+        assert.equal(JSON.parse(await batch.read('read_value', { target: reopenedField })).value, value)
+        saved.add(href)
+        if (pageNumber === 1) {
+          await batch.read('navigate', { url: listingUrl })
+          const current = await batch.read('snapshot')
+          const next = current.match(/\[([^\]]+)\] <a>[^\n]+"Next page"/)?.[1]
+          assert.ok(next, current)
+          await batch.read('click', { target: next })
+          assert.equal(JSON.parse(await batch.read('wait', { text: 'Deliveries page 2', timeout: 5000 })).found, true)
+        }
+      }
+      assert.deepEqual([...batchRecords.values()], [{ value: 'Record A 交付备注', writes: 1 }, { value: 'Record B 交付备注', writes: 1 }])
+    } finally {
+      await panel(`window.cobrowse.tabAction({type:'closeTab',tabId:${tabId}})`)
     }
   })
   await check('pauses and resumes one queued task from the AI panel', async () => {
