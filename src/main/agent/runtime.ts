@@ -158,7 +158,13 @@ export interface AgentDeps {
 /** Constant partID so the one-time truncation notice is never duplicated. */
 const TRUNCATION_NOTICE_PART_ID = 'sys-history-truncated'
 
-type QueuedTaskEntry = AgentTask & { sessionId: string; tabId?: number; started?: true; needsObservation?: true }
+interface BrowserWrite {
+  tool: string
+  tabId?: number
+  pending?: Promise<ToolResult>
+}
+
+type QueuedTaskEntry = AgentTask & { sessionId: string; tabId?: number; started?: true; browserWrite?: BrowserWrite }
 
 const BROWSER_WRITES = new Set([
   'new_tab', 'close_tab', 'navigate', 'history', 'search', 'click', 'click_at', 'dblclick',
@@ -166,6 +172,15 @@ const BROWSER_WRITES = new Set([
 ])
 const OBSERVATION_TOOLS = new Set(['snapshot', 'query', 'get_html', 'read_value'])
 const RESUME_DISCOVERY_TOOLS = new Set(['list_tabs', 'wait', 'get_console', 'screenshot'])
+
+function confirmsTabClosed(output: string, tabId: number): boolean {
+  try {
+    const tabs: unknown = JSON.parse(output)
+    return Array.isArray(tabs) && tabs.every(tab => typeof tab?.id === 'number' && tab.id !== tabId)
+  } catch {
+    return false
+  }
+}
 
 export class AgentRuntime {
   private sessions: AgentSession[]
@@ -442,7 +457,7 @@ export class AgentRuntime {
     if (!paused || this.activeTask?.id !== id || !this.abortCtl || this.abortCtl.signal.aborted) return false
     this.queued.unshift({
       ...this.activeTask,
-      tabId: this.deps?.getTaskTabId?.() ?? this.activeTask.tabId,
+      tabId: this.activeTask.browserWrite?.tabId ?? this.deps?.getTaskTabId?.() ?? this.activeTask.tabId,
       paused: true,
       started: true
     })
@@ -715,7 +730,8 @@ export class AgentRuntime {
     this.running = true
     this.stopRequested = false
     this.activeTask = opts?.task ?? { id: `run${++this.seq}`, text, tabId, sessionId: this.currentId, paused: false }
-    let mustObserveBeforeWriting = this.activeTask.needsObservation === true
+    const task = this.activeTask
+    let resumedWrite = task.browserWrite
     const ctl = new AbortController()
     this.abortCtl = ctl
     const pausedToolResult = (): string | undefined =>
@@ -873,17 +889,57 @@ export class AgentRuntime {
           try {
             const name = call.function.name
             const observation = OBSERVATION_TOOLS.has(name)
-            if (mustObserveBeforeWriting && !observation && !RESUME_DISCOVERY_TOOLS.has(name)) {
+            const requestedTab = typeof args.tabId === 'number' ? args.tabId : undefined
+            if (resumedWrite && !observation && !RESUME_DISCOVERY_TOOLS.has(name)) {
               resultText = '上一步结果待确认。恢复后请先读取任务页面，再决定是否继续修改或提交。'
               isErr = true
             } else {
-              if (BROWSER_WRITES.has(name) && this.activeTask) this.activeTask.needsObservation = true
-              const res = await this.awaitWithAbort(this.executeTool(name, args, ctl.signal), ctl.signal)
+              const verifyClose = name === 'list_tabs' && resumedWrite?.tool === 'close_tab'
+              const matchesTab = requestedTab == null || resumedWrite?.tabId == null || requestedTab === resumedWrite.tabId
+              if (resumedWrite?.pending && (verifyClose || (observation && (matchesTab || resumedWrite.tool === 'new_tab')))) {
+                // A canceled run can finish before the browser returns its receipt.
+                // Give that receipt a bounded wait before observing the page again.
+                let timer: ReturnType<typeof setTimeout> | undefined
+                try {
+                  const settled = resumedWrite.pending.then(() => true, () => true)
+                  const timeout = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), 2000) })
+                  if (!await this.awaitWithAbort(Promise.race([settled, timeout]), ctl.signal)) {
+                    throw new Error('上一步浏览器操作仍在收尾，请稍后重新读取任务页面。')
+                  }
+                } finally {
+                  clearTimeout(timer)
+                }
+              }
+              const recoveryTab = name === 'list_tabs' ? undefined : resumedWrite?.tabId
+              if (recoveryTab != null && requestedTab != null && requestedTab !== recoveryTab) {
+                throw new Error(`上一步结果待确认。请先读取执行该操作的标签页 ${recoveryTab}。`)
+              }
+              const input = recoveryTab == null ? args : { ...args, tabId: recoveryTab }
+              const pending = this.executeTool(name, input, ctl.signal, recoveryTab == null ? undefined : { strictTab: true })
+              if (BROWSER_WRITES.has(name)) {
+                const write: BrowserWrite = { tool: name, tabId: this.deps?.getTaskTabId?.() ?? requestedTab ?? tabId, pending }
+                task.browserWrite = write
+                void pending.then(result => {
+                  write.pending = undefined
+                  if (name === 'new_tab') {
+                    const receipt = parseToolArguments(extractResultText(result))
+                    if (receipt.ok && typeof receipt.value.tabId === 'number') write.tabId = receipt.value.tabId
+                  }
+                }, () => { write.pending = undefined })
+              }
+              const res = await this.awaitWithAbort(pending, ctl.signal)
               resultText = extractResultText(res)
               isErr = !!res.isError
-              if (!isErr && observation && this.activeTask) {
-                this.activeTask.needsObservation = undefined
-                mustObserveBeforeWriting = false
+              if (!isErr && observation && task.browserWrite) {
+                const observedTab = this.deps?.getTaskTabId?.() ?? recoveryTab ?? requestedTab ?? tabId
+                if (task.browserWrite.tabId == null || observedTab === task.browserWrite.tabId) {
+                  task.browserWrite = undefined
+                  resumedWrite = undefined
+                }
+              }
+              if (!isErr && verifyClose && resumedWrite?.tabId != null && confirmsTabClosed(resultText, resumedWrite.tabId)) {
+                task.browserWrite = undefined
+                resumedWrite = undefined
               }
             }
           } catch (e) {

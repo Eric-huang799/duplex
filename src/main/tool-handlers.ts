@@ -19,7 +19,13 @@ export interface ToolResult {
   isError?: boolean
 }
 
-export type ToolExecutor = (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<ToolResult>
+export interface ToolExecutionOptions {
+  strictTab?: boolean
+}
+
+export type ToolExecutor = (
+  name: string, args: Record<string, unknown>, signal?: AbortSignal, options?: ToolExecutionOptions
+) => Promise<ToolResult>
 
 const text = (s: string): ToolResult => ({ content: [{ type: 'text', text: s }] })
 const errorText = (s: string): ToolResult => ({
@@ -95,9 +101,12 @@ async function dispatch(
       // current page (recent trusted input or an open annotation there).
       const background = isHumanBusy?.() === true
       const tab = tabs.createTab(url, background ? { background: true } : {})
+      const wc = tab.view.webContents
       let loadTimedOut = false
       if (url) loadTimedOut = (await cdp.waitForLoad(tab)) === 'timeout'
-      const wc = tab.view.webContents
+      if (wc.isDestroyed() || !tabs.getTab(tab.id)) {
+        return errorText(json({ tabId: tab.id, error: '新标签页已在返回结果前关闭' }))
+      }
       const notes: string[] = []
       if (background) notes.push('新标签已在后台打开（用户正在操作当前页面）；需要展示时可用 switch_tab')
       if (loadTimedOut) notes.push('加载超时（15 秒），页面可能未加载完')

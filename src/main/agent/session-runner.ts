@@ -19,12 +19,13 @@ import { loadAgentSessions, saveAgentSessions, trimSessionsForSave } from './sto
 import type { ChatStreamOptions, ChatStreamResult } from './llm/types'
 import { chatStream } from './llm'
 import type { AgentTask } from '../../shared/protocol'
+import type { ToolExecutionOptions } from '../tool-handlers'
 
 export type SessionChatFn = (opts: ChatStreamOptions) => Promise<ChatStreamResult>
 
 export interface SessionRunnerOptions {
   /** 该会话的工具执行器工厂：必须把调用包进它的身份里（见模块注释）。 */
-  makeExecutor: (sessionId: string) => (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>
+  makeExecutor: (sessionId: string) => (name: string, args: Record<string, unknown>, signal?: AbortSignal, options?: ToolExecutionOptions) => Promise<unknown>
   getConfig: () => unknown
   emit: (sessionId: string, event: Record<string, unknown>) => void
   makeSession?: () => AgentSession

@@ -1601,7 +1601,7 @@ async function start(): Promise<void> {
       return Date.now() - last < HUMAN_BUSY_MS
     }
   })
-  const executeWithWake: ToolExecutor = async (name, args, taskSignal) => {
+  const executeWithWake: ToolExecutor = async (name, args, taskSignal, options) => {
     taskSignal?.throwIfAborted()
     if (isAiPaused()) {
       logLine('[takeover] AI paused (emergency stop); tool call rejected')
@@ -1649,6 +1649,9 @@ async function start(): Promise<void> {
         // 比直接失败有用得多（原来会报"任务标签 0 已关闭"然后整轮白跑）。
         const requested = typeof args.tabId === 'number' ? args.tabId : undefined
         const usable = requested != null && tabs?.getTab(requested) ? requested : undefined
+        if (options?.strictTab && requested != null && usable == null) {
+          throw new Error(`执行上一步操作的标签页 ${requested} 已关闭，无法核对页面结果。`)
+        }
         tabId = collaboration.resolveTab(caller, usable, tabs?.activeId ?? null)
         if (!tabs?.getTab(tabId)) {
           throw new Error(`任务绑定的标签页 ${tabId} 已关闭或不可用。请明确选择其他标签页，或用 new_tab 打开新页面。`)
@@ -1762,7 +1765,7 @@ async function start(): Promise<void> {
             }
           : {})
       })
-      if (name === 'new_tab' && !result.isError) {
+      if (name === 'new_tab' && !result.isError && !ac.signal.aborted) {
         const item = result.content.find(c => c.type === 'text')
         if (item?.type === 'text') {
           try { const newId = JSON.parse(item.text).tabId; if (typeof newId === 'number') collaboration.bind(caller, newId) } catch { /* result can be a plain explanation */ }
@@ -1780,12 +1783,12 @@ async function start(): Promise<void> {
   // skill tools (read_skill / run_skill_script / run_command …) are only wired
   // into the built-in agent path; they go through the same emergency-stop gate
   // and run inside an abortable operation context
-  const executeWithSkills: ToolExecutor = async (name, args, taskSignal) => {
+  const executeWithSkills: ToolExecutor = async (name, args, taskSignal, options) => {
     taskSignal?.throwIfAborted()
     const h = skillHandlers[name] ?? fsHandlers[name] ?? permHandlers[name] ?? settingHandlers[name]
     // 身份来自外层：主实例是 builtin，后台并行会话是 builtin:<sessionId>。
     const owner = currentCaller() === 'direct' ? 'builtin' : currentCaller()
-    if (!h) return withCaller(owner, () => executeWithWake(name, args, taskSignal))
+    if (!h) return withCaller(owner, () => executeWithWake(name, args, taskSignal, options))
     if (isAiPaused()) {
       logLine('[takeover] AI paused (emergency stop); tool call rejected')
       return {
@@ -1840,8 +1843,8 @@ async function start(): Promise<void> {
   // 并行内置会话：每个后台会话一个 AgentRuntime 实例，工具调用包在它自己的身份里
   // （builtin:<sessionId>），因此授权、ref 命名空间、仲裁都按会话隔离。
   const parallelRunner = new BackgroundSessionRunner({
-    makeExecutor: (sessionId) => (name, args, signal) =>
-      withCaller(sessionCallerId(sessionId), () => executeWithSkills(name, args, signal)),
+    makeExecutor: (sessionId) => (name, args, signal, options) =>
+      withCaller(sessionCallerId(sessionId), () => executeWithSkills(name, args, signal, options)),
     getConfig: requireAgentConfig,
     getActiveTabId: () => tabs?.activeId ?? null,
     getTaskTabId: (callerId) => collaboration.boundTab(callerId),

@@ -201,6 +201,56 @@ describe('built-in task context', () => {
     expect(operations).toEqual(['click', 'snapshot'])
   })
 
+  it('observes the original tab after the interrupted submit has settled', async () => {
+    let notifySubmit!: () => void
+    const submitted = new Promise<void>(resolve => { notifySubmit = resolve })
+    let releaseReceipt!: () => void
+    const receipt = new Promise<void>(resolve => { releaseReceipt = resolve })
+    const operations: string[] = []
+    let boundTab = 1
+    let submits = 0
+    let turn = 0
+    const calls = [
+      ['click', { tabId: 7, target: '#submit' }],
+      ['wait', { tabId: 2, text: 'unrelated page' }],
+      ['snapshot', { tabId: 2 }],
+      ['click', { tabId: 7, target: '#submit' }],
+      ['snapshot', {}]
+    ] as const
+    const rt = new AgentRuntime(async (name, args) => {
+      if (typeof args.tabId === 'number') boundTab = args.tabId
+      operations.push(`${name}:${boundTab}`)
+      if (name === 'click' && ++submits === 1) {
+        notifySubmit()
+        await receipt
+      }
+      return { content: [{ type: 'text', text: `Tab ${boundTab}: ${submits} submission` }] }
+    }, config, () => undefined, (async () => {
+      const call = calls[turn++]
+      return call
+        ? { text: '', toolCalls: [{ id: `step${turn}`, type: 'function', function: { name: call[0], arguments: JSON.stringify(call[1]) } }] }
+        : { text: 'Verified the submission', toolCalls: [] }
+    }) as never, { load: () => [], save: () => undefined, getTaskTabId: () => boundTab,
+      onRunStart: tabId => { boundTab = tabId ?? 2 } })
+    try {
+      const running = rt.send('Submit the record once', { tabId: 1 })
+      await submitted
+      const [task] = rt.listTasks()
+      expect(rt.setTaskPaused(task.id, true)).toBe(true)
+      await running
+      expect(rt.setTaskPaused(task.id, false)).toBe(true)
+      await vi.waitFor(() => expect(turn).toBeGreaterThanOrEqual(calls.length))
+      expect(operations).toEqual(['click:7'])
+      releaseReceipt()
+      await vi.waitFor(() => expect(rt.listTasks()).toEqual([]))
+      expect(operations).toEqual(['click:7', 'snapshot:7'])
+      expect(submits).toBe(1)
+    } finally {
+      releaseReceipt()
+      rt.abort()
+    }
+  })
+
   it('adds an annotation at a turn boundary without mutating the in-flight model request', async () => {
     let release!: () => void
     const wait = new Promise<void>(r => { release = r })
@@ -213,5 +263,57 @@ describe('built-in task context', () => {
     expect(packet.messages.some(m => m.content === 'annotation on tab 1')).toBe(false)
     release(); await first
     expect(packet.messages.some(m => m.content === 'annotation on tab 1')).toBe(true)
+  })
+
+  it.each([
+    { action: 'new_tab', closedBeforeReceipt: false },
+    { action: 'new_tab', closedBeforeReceipt: true },
+    { action: 'close_tab', closedBeforeReceipt: false }
+  ])('recovers from $action using its receipt (new tab closed: $closedBeforeReceipt)', async ({ action, closedBeforeReceipt }) => {
+    let applied!: () => void
+    const started = new Promise<void>(resolve => { applied = resolve })
+    let settle!: () => void
+    const receipt = new Promise<void>(resolve => { settle = resolve })
+    const operations: string[] = []
+    const verification = action === 'new_tab' ? 'snapshot' : 'list_tabs'
+    let turn = 0
+    const rt = new AgentRuntime(async (name, args) => {
+      operations.push(`${name}:${args.tabId ?? ''}`)
+      if (name === action) {
+        applied()
+        await receipt
+        return {
+          isError: closedBeforeReceipt,
+          content: [{ type: 'text', text: action === 'new_tab' ? '{"tabId":9}' : 'closed tab 7' }]
+        }
+      }
+      if (closedBeforeReceipt && name === 'snapshot' && args.tabId === 9) {
+        return { isError: true, content: [{ type: 'text', text: 'Tab 9 was closed' }] }
+      }
+      return { content: [{ type: 'text', text: name === 'list_tabs' ? '[{"id":9}]' : 'Page' }] }
+    }, config, () => undefined, (async () => {
+      const name = [action, verification, 'click'][turn++]
+      return name
+        ? { text: '', toolCalls: [{ id: `step${turn}`, type: 'function', function: { name, arguments: name === 'click' ? '{"tabId":9}' : '{}' } }] }
+        : { text: 'Done', toolCalls: [] }
+    }) as never, { load: () => [], save: () => undefined })
+    try {
+      const running = rt.send('Change tabs and continue', { tabId: 7 })
+      await started
+      const [task] = rt.listTasks()
+      expect(rt.setTaskPaused(task.id, true)).toBe(true)
+      await running
+      expect(rt.setTaskPaused(task.id, false)).toBe(true)
+      await vi.waitFor(() => expect(turn).toBeGreaterThanOrEqual(2))
+      settle()
+      await vi.waitFor(() => expect(rt.listTasks()).toEqual([]))
+      expect(operations).toEqual([
+        `${action}:`, `${verification}:${action === 'new_tab' ? 9 : ''}`,
+        ...(closedBeforeReceipt ? [] : ['click:9'])
+      ])
+    } finally {
+      settle()
+      rt.abort()
+    }
   })
 })

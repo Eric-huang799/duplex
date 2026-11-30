@@ -171,6 +171,8 @@ async function mcp(caller) {
 try {
   let savedNotes = ''
   const modelRequests = []
+  const submitTask = 'Submit this delivery once'
+  let submitTab, otherTab, submitCount = 0, resumedRead
   let releaseModel
   const holdFirstModelReply = new Promise(resolve => { releaseModel = resolve })
   let isolatedFrameRequests = 0
@@ -198,11 +200,26 @@ new MutationObserver(records => {
       const prompt = messages.findLast(message => message.role === 'user')?.content
       modelRequests.push(prompt)
       if (modelRequests.length === 1) await holdFirstModelReply
-      const delta = prompt === 'Wait on the current page' || prompt === 'Wait on the background page'
+      let delta = prompt === 'Wait on the current page' || prompt === 'Wait on the background page'
         ? { tool_calls: [{ index: 0, id: 'fixture-wait', type: 'function', function: {
           name: 'wait', arguments: JSON.stringify({ selector: '#fixture-never-appears', timeout: 25000 })
         } }] }
         : { content: 'Done' }
+      if (prompt.includes(submitTask)) {
+        const replies = messages.slice(messages.findLastIndex(message => message.role === 'user')).filter(message => message.role === 'tool')
+        const resumed = prompt !== submitTask
+        const steps = resumed
+          ? [['snapshot', { tabId: otherTab }], ['click', { tabId: submitTab, target: '#submit-delivery' }], ['snapshot', {}]]
+          : [['click', { tabId: submitTab, target: '#submit-delivery' }], ['wait', { selector: '#fixture-never-appears', timeout: 25000 }]]
+        const step = steps[replies.length]
+        if (step) {
+          delta = { tool_calls: [{ index: 0, id: `submit-${resumed}-${replies.length}`, type: 'function', function: {
+            name: step[0], arguments: JSON.stringify(step[1])
+          } }] }
+        } else if (resumed) {
+          resumedRead = replies.at(-1)?.content
+        }
+      }
       response.writeHead(200, { 'content-type': 'text/event-stream' })
       response.end(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\ndata: [DONE]\n\n`)
       return
@@ -218,6 +235,16 @@ new MutationObserver(records => {
       return
     }
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+    if (url.pathname === '/pause-submit') {
+      if (request.method === 'POST') {
+        response.end(String(++submitCount))
+      } else {
+        response.end(`<!doctype html><title>Submit delivery</title>
+<button id="submit-delivery" onclick="fetch(location.href,{method:'POST'}).then(r=>r.text()).then(n=>document.querySelector('output').textContent='Delivery submissions: '+n)">Submit delivery</button>
+<output>Delivery submissions: ${submitCount}</output>`)
+      }
+      return
+    }
     if (url.pathname === '/batch') {
       const first = url.searchParams.get('page') !== '2'
       response.end(first
@@ -622,6 +649,38 @@ new MutationObserver(records => {
     assert.ok(modelRequests.includes('Current task keeps running'))
     await until(() => panel(clickTask))
     await until(() => modelRequests.some(prompt => prompt.includes('Wait on the background page') && prompt.includes('先重新观察')))
+  })
+  await check('resumes on the original tab and rejects a duplicate delivery submit', async () => {
+    await until(async () => (await panel('window.cobrowse.agentTasks()')).length === 0)
+    const url = `${base}/pause-submit`
+    submitTab = JSON.parse(await A.read('new_tab', { url })).tabId
+    otherTab = tabA
+    try {
+      await A.read('switch_tab', { tabId: submitTab })
+      await until(() => command('eval', url, "document.readyState === 'complete' && Boolean(document.querySelector('#submit-delivery'))"))
+      await panel(`void window.cobrowse.agentSend(${JSON.stringify(submitTask)}); true`)
+      await until(() => submitCount === 1 &&
+        panel("window.cobrowse.agentEvents().then(events => events.filter(event => event.kind === 'tool').at(-1)?.tool === 'wait' && events.filter(event => event.kind === 'tool').at(-1)?.status === 'running')"))
+      const taskButton = `(() => {
+        const row = [...document.querySelectorAll('.agent-task-list li')].find(item => item.textContent.includes(${JSON.stringify(submitTask)}))
+        const button = row?.querySelector('button')
+        button?.click()
+        return Boolean(button)
+      })()`
+      await until(() => panel(taskButton))
+      await until(async () => (await panel('window.cobrowse.agentTasks()')).some(task => task.text === submitTask && task.paused))
+      assert.match(await A.read('snapshot', { tabId: submitTab }), /Delivery submissions: 1/)
+      await A.read('switch_tab', { tabId: otherTab })
+      await until(() => panel(taskButton))
+      await until(() => resumedRead !== undefined)
+      assert.match(resumedRead, /Delivery submissions: 1/)
+      assert.equal(submitCount, 1)
+    } catch (error) {
+      const activity = await panel("window.cobrowse.agentEvents().then(events => events.filter(event => event.kind === 'tool').slice(-5))")
+      throw new Error(`${error.message}\nSubmissions: ${submitCount}\nRecent tools: ${JSON.stringify(activity)}`)
+    } finally {
+      await panel(`window.cobrowse.tabAction({type:'closeTab',tabId:${submitTab}})`)
+    }
   })
   }
   if (!inputOnly) {
