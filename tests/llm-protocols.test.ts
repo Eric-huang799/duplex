@@ -212,6 +212,19 @@ describe('anthropic-messages protocol', () => {
 })
 
 describe('openai-responses protocol', () => {
+  it.each([
+    ['https://api.openai.com/v1', 'https://api.openai.com/v1/responses'],
+    ['https://example.test/gateway/v1/', 'https://example.test/gateway/v1/responses'],
+    ['https://example.test/gateway/responses', 'https://example.test/gateway/responses'],
+    ['https://example.test/v1/responses?api-version=preview', 'https://example.test/v1/responses?api-version=preview'],
+    ['http://responses', 'http://responses/v1/responses'],
+    ['http://v1', 'http://v1/v1/responses']
+  ])('uses the Responses endpoint for %s without duplicating the path', async (baseUrl, expected) => {
+    const fetchMock = mockFetch(['data: {"type":"response.completed"}'])
+    await chatStream({ ...base, baseUrl, protocol: 'openai-responses', messages: [{ role: 'user', content: 'x' }] })
+    expect(fetchMock.mock.calls[0][0]).toBe(expected)
+  })
+
   it('converts messages to responses input items', () => {
     const msgs: ChatMessage[] = [
       { role: 'system', content: 'SYS' },

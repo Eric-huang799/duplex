@@ -7,10 +7,14 @@ import { assertTrustedImportedEndpoint } from '../auth-import'
 import type { ChatMessage, ChatStreamOptions, ChatStreamResult, ToolCall } from './types'
 
 function responsesUrl(baseUrl: string): string {
-  const base = (baseUrl || '').trim().replace(/\/+$/, '')
+  const base = (baseUrl || '').trim()
   if (!base) throw new Error('未配置 API 地址')
-  if (/\/v1\/responses$/i.test(base)) return base
-  return `${base}/v1/responses`
+  const url = new URL(base)
+  const pathname = url.pathname.replace(/\/+$/, '')
+  if (/\/responses$/i.test(pathname)) url.pathname = pathname
+  else if (/\/v1$/i.test(pathname)) url.pathname = `${pathname}/responses`
+  else url.pathname = `${pathname}/v1/responses`
+  return url.href
 }
 
 export function toResponsesInput(messages: ChatMessage[]): unknown[] {
