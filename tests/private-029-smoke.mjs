@@ -275,6 +275,11 @@ new MutationObserver(records => {
   const tabA = initial.find((tab) => tab.active)?.id ?? initial[0].id
   await A.read('navigate', { tabId: tabA, url: `${base}/a` })
   if (!collaborationOnly) {
+  await check('treats blank optional snapshot frame selectors as omitted', async () => {
+    for (const frame of ['', ' \t ']) {
+      assert.match(await A.read('snapshot', { tabId: tabA, frame }), /Fixture \/a/)
+    }
+  })
   await check('reads back the complete text field value through its snapshot reference', async () => {
     const snapshot = await A.read('snapshot', { tabId: tabA })
     const target = snapshot.match(/\[([^\]]+)\] <textarea#notes>/)?.[1]

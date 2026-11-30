@@ -248,7 +248,7 @@ async function dispatch(
       const actorId = currentCaller()
       const namespaced = refRegistry.hasOtherActor(tab.id, actorId)
       const expression = scripts.buildSnapshotScript(namespaced ? refRegistry.actorTag(actorId) : undefined)
-      if (typeof args.frame === 'string') {
+      if (typeof args.frame === 'string' && args.frame.trim()) {
         const { raw, frame } = await snapshotFrame(tab, args.frame, expression, { tabId: tab.id, actorId, authorizeFrame })
         const envelope = parseSnapshotEnvelope(raw)
         if (!envelope) return errorText('无法读取 iframe 的快照，请重新 snapshot')
