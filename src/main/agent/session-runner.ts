@@ -33,7 +33,7 @@ export interface SessionRunnerOptions {
   getActiveTabId?: () => number | null
   getTaskTabId?: (callerId: string) => number | undefined
   /** 每次运行开始/结束时回调，用于把会话绑定到标签（协作锁按 caller 记账）。 */
-  onStart?: (callerId: string, tabId?: number) => void
+  onStart?: (callerId: string, tabId?: number, fromHandoff?: boolean) => void
   onEnd?: (callerId: string) => void
   cancelTools?: (callerId: string) => void
   onTasksChanged?: () => void
@@ -156,7 +156,7 @@ export class BackgroundSessionRunner {
         getTaskTabId: () => this.options.getTaskTabId?.(sessionCallerId(id)),
         isToolAvailable: this.options.isToolAvailable,
         // 把这次运行绑定到标签：协作锁按 caller 记账，后台会话也要有自己的绑定
-        onRunStart: (tabId) => this.options.onStart?.(sessionCallerId(id), tabId),
+        onRunStart: (tabId, opts) => this.options.onStart?.(sessionCallerId(id), tabId, opts?.fromHandoff),
         onRunEnd: () => this.options.onEnd?.(sessionCallerId(id)),
         cancelTools: () => this.options.cancelTools?.(sessionCallerId(id)),
         onTasksChanged: () => {

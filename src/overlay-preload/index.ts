@@ -800,14 +800,24 @@ function installHumanActivity(): void {
   window.addEventListener('wheel', scrolling, { capture: true, passive: true })
   window.addEventListener('touchmove', scrolling, { capture: true, passive: true })
   let multilineInput: { marker: string; target: EventTarget; remaining: string } | undefined
+  let pointerGesture: { id: string; remaining: number } | undefined
   const aiEvent = (event: Event): boolean => {
     const raw = document.documentElement.getAttribute('data-duplex-ai-input')
     if (!raw) return false
     try {
-        const marker = JSON.parse(raw) as { kind: string; target?: string; x?: number; y?: number; key?: string; keys?: string[]; text?: string; editTarget?: string }
+        const marker = JSON.parse(raw) as { kind: string; target?: string; x?: number; y?: number; key?: string; keys?: string[]; text?: string; editTarget?: string; gestureId?: string; pointerDowns?: number }
       if (event instanceof PointerEvent && ['pointer', 'drag'].includes(marker.kind)) {
-        if (marker.target) return event.composedPath().some(node => node instanceof Element && node.getAttribute('data-duplex-ai-target') === marker.target)
-        return marker.x != null && marker.y != null && Math.abs(event.clientX - marker.x) < 4 && Math.abs(event.clientY - marker.y) < 4
+        if (event.pointerType !== 'mouse' || event.button !== 0 || !marker.gestureId) return false
+        const matched = marker.target
+          ? event.composedPath().some(node => node instanceof Element && node.getAttribute('data-duplex-ai-target') === marker.target)
+          : marker.x != null && marker.y != null && Math.abs(event.clientX - marker.x) < 4 && Math.abs(event.clientY - marker.y) < 4
+        if (!matched) return false
+        if (pointerGesture?.id !== marker.gestureId) {
+          pointerGesture = { id: marker.gestureId, remaining: marker.pointerDowns ?? 1 }
+        }
+        if (pointerGesture.remaining <= 0) return false
+        pointerGesture.remaining--
+        return true
       }
         const keys = marker.keys ?? (marker.key ? [marker.key] : [])
         if (event instanceof KeyboardEvent && marker.kind === 'key') return keys.includes(event.key)

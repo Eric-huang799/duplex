@@ -1141,6 +1141,12 @@
   "panel.taskPaused": ["已暂停", "Paused"],
   "panel.pauseTask": ["暂停任务", "Pause task"],
   "panel.resumeTask": ["恢复任务", "Resume task"],
+  "panel.handoffTask": ["等待你完成一步", "Waiting for your action"],
+  "panel.handoffCompleted": ["已经完成", "Already done"],
+  "panel.handoffStep": ["请你完成", "Your step"],
+  "panel.handoffUncertain": ["待核对", "Check after resuming"],
+  "panel.handoffOpenTab": ["打开任务标签页", "Open task tab"],
+  "panel.handoffReturn": ["交回给 AI", "Return to AI"],
   "panel.emergencyStopTitle": [
     "紧急停止：终止从面板发起的任务进程",
     "Emergency stop: terminate task processes started from the panel"

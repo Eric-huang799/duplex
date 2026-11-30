@@ -17,7 +17,19 @@ export interface ToolDef {
 const REF_TARGET_DESC =
   'ref from snapshot: "e12" (single-agent) or "a<actor>:e12" (multi-agent session, copy exactly as shown), or a CSS selector'
 
+export const humanStepInput = z.object({
+  completed: z.string().trim().min(1).max(400).describe('Briefly state what is already done'),
+  step: z.string().trim().min(1).max(400).describe('One simple action for the human on the task tab'),
+  uncertain: z.string().trim().max(400).optional().describe('Any action already sent whose result is uncertain')
+})
+
 export const toolDefs: ToolDef[] = [
+  {
+    name: 'request_human_step',
+    internal: true,
+    description: 'Pause this whole built-in task and ask for one simple page action when available browser tools cannot reliably do it. The user explicitly returns control. Verify the same page after resuming.',
+    input: humanStepInput.shape
+  },
   {
     name: 'list_tabs',
     description:

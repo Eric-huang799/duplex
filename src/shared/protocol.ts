@@ -193,10 +193,18 @@ export interface ContentBounds {
   height: number
 }
 
+export interface AgentHumanStep {
+  tabId: number
+  completed: string
+  step: string
+  uncertain?: string
+}
+
 export interface AgentTask {
   id: string
   text: string
   paused: boolean
   running?: true
   backgroundSessionId?: string
+  handoff?: AgentHumanStep
 }

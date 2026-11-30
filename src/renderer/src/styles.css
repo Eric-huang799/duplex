@@ -171,6 +171,13 @@ body {
 .agent-task-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0; }
 .agent-task-list span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-task-list button { flex-shrink: 0; }
+.agent-task-list__detail { min-width: 0; }
+.agent-task-list__detail > span { display: block; }
+.agent-task-list li.agent-task-list__handoff { flex-wrap: wrap; justify-content: flex-start; }
+.agent-task-list__handoff .agent-task-list__detail { flex-basis: 100%; }
+.agent-task-list__handoff dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 8px; margin: 6px 0; }
+.agent-task-list__handoff dt { font-weight: 600; }
+.agent-task-list__handoff dd { margin: 0; overflow-wrap: anywhere; }
 
 /* ---------- tab bar ---------- */
 

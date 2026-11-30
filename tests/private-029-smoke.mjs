@@ -173,6 +173,8 @@ try {
   let savedNotes = ''
   const modelRequests = []
   const submitTask = 'Submit this delivery once'
+  const handoffTask = 'Move this marker with one human step'
+  let handoffRead
   let submitTab, otherTab, submitCount = 0, resumedRead
   let releaseModel
   const holdFirstModelReply = new Promise(resolve => { releaseModel = resolve })
@@ -219,6 +221,20 @@ new MutationObserver(records => {
           } }] }
         } else if (resumed) {
           resumedRead = replies.at(-1)?.content
+        }
+      }
+      if (prompt.includes(handoffTask)) {
+        const replies = messages.slice(messages.findLastIndex(message => message.role === 'user')).filter(message => message.role === 'tool')
+        const resumed = prompt !== handoffTask
+        const step = resumed
+          ? [['snapshot', {}], ['click', { target: '#action' }]][replies.length]
+          : ['request_human_step', { completed: 'Located the marker', step: 'Click the pinned field once', uncertain: 'None' }]
+        if (step) {
+          delta = { tool_calls: [{ index: 0, id: `handoff-${resumed}-${replies.length}`, type: 'function', function: {
+            name: step[0], arguments: JSON.stringify(step[1])
+          } }] }
+        } else if (resumed) {
+          handoffRead = replies[0]?.content
         }
       }
       response.writeHead(200, { 'content-type': 'text/event-stream' })
@@ -758,6 +774,35 @@ new MutationObserver(records => {
       await panel(`window.cobrowse.tabAction({type:'closeTab',tabId:${submitTab}})`)
     }
   })
+  await check('requests one manual step in the panel and resumes after a real pointer event', async () => {
+    await until(async () => (await panel('window.cobrowse.agentTasks()')).length === 0)
+    const url = `${base}/manual-handoff`
+    const tabId = JSON.parse(await A.read('new_tab', { url })).tabId
+    try {
+      await A.read('switch_tab', { tabId })
+      await until(() => command('eval', url, 'Boolean(document.querySelector("#human"))'))
+      await command('eval', url, "document.querySelector('#human').addEventListener('click', e => { if(e.isTrusted) document.querySelector('#result').textContent = 'Manual step completed' }); true")
+      await panel(`void window.cobrowse.agentSend(${JSON.stringify(handoffTask)}); true`)
+      const pending = await until(async () => (await panel('window.cobrowse.agentTasks()')).find(task => task.text === handoffTask && task.paused))
+      assert.deepEqual(pending.handoff, { tabId, completed: 'Located the marker', step: 'Click the pinned field once', uncertain: 'None' })
+      assert.match(await panel("document.querySelector('.agent-task-list__handoff')?.textContent"), /Click the pinned field once/)
+      await A.read('switch_tab', { tabId: tabA })
+      await panel("document.querySelector('.agent-task-list__handoff button').click(); true")
+      await until(async () => JSON.parse(await A.read('list_tabs')).find(t => t.active)?.id === tabId)
+      await command('pointer', url)
+      await until(() => command('eval', url, 'document.querySelector("#result").textContent === "Manual step completed"'))
+      await panel("document.querySelector('.agent-task-list__handoff button:last-child').click(); true")
+      await until(() => handoffRead !== undefined)
+      assert.match(handoffRead, /Manual step completed/)
+      assert.equal(await command('eval', url, 'document.body.dataset.clicked'), 'yes')
+    } catch (error) {
+      const events = await panel('window.cobrowse.agentEvents().then(events => events.slice(-6))')
+      throw new Error(`${error.message}\nRecent agent events: ${JSON.stringify(events)}`)
+    } finally {
+      await panel(`window.cobrowse.tabAction({type:'closeTab',tabId:${tabId}})`)
+      await A.read('snapshot', { tabId: tabA })
+    }
+  })
   }
   if (!inputOnly) {
   let tabB
@@ -807,6 +852,58 @@ new MutationObserver(records => {
   })
   await command('stop-wheel', `${base}/a`)
   if (!scrollOnly) {
+  await check('checks the click target and accepts a human pointer immediately after an AI click', async () => {
+    const url = `${base}/pointer-takeover`
+    const tabId = JSON.parse(await A.read('new_tab', { url })).tabId
+    const pageState = async () => (await panel('window.cobrowse.collaborationGet()')).tabs.find(t => t.tabId === tabId)
+    try {
+      await until(() => command('eval', url, 'Boolean(document.querySelector("#human"))'))
+      await command('eval', url, `(() => {
+        const cover = document.createElement('div');
+        cover.id = 'cover';
+        cover.style = 'position:fixed;inset:0;z-index:9999';
+        cover.addEventListener('click', () => document.body.dataset.coverClicked = 'yes');
+        document.body.appendChild(cover);
+        return true;
+      })()`)
+      assert.match(await A.read('read_value', { target: '#human' }), /human focus/)
+      const blocked = await A.call('click', { target: '#human' })
+      assert.equal(blocked.isError, true, text(blocked))
+      assert.equal(await command('eval', url, "document.body.dataset.coverClicked ?? null"), null)
+      assert.equal((await pageState())?.paused ?? false, false)
+      await command('eval', url, "document.querySelector('#cover').remove();true")
+      const click = JSON.parse(await A.read('click', { target: '#human' }))
+      assert.equal(click.clicked, true)
+      assert.equal(click.mode, 'process-input')
+      assert.equal((await pageState())?.paused, false)
+      await command('pointer', url)
+      await until(async () => (await pageState())?.paused)
+      const next = await A.call('click', { target: '#action' })
+      assert.equal(next.isError, true)
+      assert.match(text(next), /人工|恢复/)
+      await panel(`window.cobrowse.collaborationResume(${tabId})`)
+      await command('eval', url, "document.querySelector('#human').addEventListener('dblclick', () => document.body.dataset.doubleClicked = 'yes'); true")
+      assert.equal(JSON.parse(await A.read('dblclick', { target: '#human' })).doubleClicked, true)
+      assert.equal(await command('eval', url, 'document.body.dataset.doubleClicked'), 'yes')
+      assert.equal((await pageState())?.paused, false)
+
+      await command('eval', url, "const source = document.createElement('div'); source.id = 'pending-drag'; source.hidden = true; document.body.append(source); true")
+      const pendingDrag = A.call('drag', { from: '#pending-drag', to: '#human' })
+      try {
+        await until(async () => (await pageState())?.owner)
+        await command('pointer', url)
+        const interrupted = await pendingDrag
+        assert.equal(interrupted.isError, true)
+        assert.match(text(interrupted), /中断|暂停|恢复/)
+        assert.equal((await pageState())?.paused, true)
+      } finally {
+        await pendingDrag.catch(() => undefined)
+      }
+    } finally {
+      await panel(`window.cobrowse.tabAction({type:'closeTab',tabId:${tabId}})`)
+      await A.read('snapshot', { tabId: tabA })
+    }
+  })
   await check('trusted human pointer pauses writes while reads continue; per-page resume restores writes', async () => {
     await command('pointer', `${base}/a`)
     await until(async () => (await panel('window.cobrowse.collaborationGet()')).tabs.find((t) => t.tabId === tabA)?.paused)

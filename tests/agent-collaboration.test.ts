@@ -4,6 +4,39 @@ import { AgentRuntime, type AgentDeps } from '../src/main/agent/runtime'
 const config = () => ({ baseUrl: 'http://x/v1', apiKey: '', model: 'm', protocol: 'openai-chat' as const, authType: 'key' as const, providerName: 'test' })
 
 describe('built-in task context', () => {
+  it('hands off one step and requires a fresh read before the resumed task can write', async () => {
+    const operations: string[] = []
+    const tool = (id: string, name: string, values: object = {}) => ({
+      id, type: 'function', function: { name, arguments: JSON.stringify(values) }
+    })
+    const rounds = [
+      [tool('handoff', 'request_human_step', { step: 'Drag the blue handle into place', completed: 'Found the editor', uncertain: 'No change expected' }), tool('pending', 'click')],
+      [tool('early', 'click'), tool('observe', 'snapshot'), tool('later', 'click')],
+      [tool('after-reply', 'click')],
+      []
+    ]
+    let round = 0
+    const rt = new AgentRuntime(async (name, args) => {
+      operations.push(`${name}:${args.tabId ?? ''}`)
+      return { content: [{ type: 'text', text: 'Page state' }] }
+    }, config, () => undefined,
+      (async () => ({ text: '', toolCalls: rounds[round++] ?? [] })) as never, {
+        load: () => [], save: () => undefined, getTaskTabId: () => 7
+      })
+
+    await rt.send('Edit this record', { tabId: 1 })
+    const [task] = rt.listTasks()
+    expect(task).toMatchObject({
+      paused: true,
+      handoff: { tabId: 7, step: 'Drag the blue handle into place', completed: 'Found the editor', uncertain: 'No change expected' }
+    })
+    expect(operations).toEqual([])
+
+    expect(rt.setTaskPaused(task.id, false)).toBe(true)
+    await vi.waitFor(() => expect(round).toBe(4))
+    expect(operations).toEqual(['snapshot:7', 'click:'])
+  })
+
   it('waits for the canceled tool to settle before starting a replacement instruction', async () => {
     let settleTool!: (result: { content: [] }) => void
     let ready!: () => void

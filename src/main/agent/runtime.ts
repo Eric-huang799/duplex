@@ -11,6 +11,7 @@ import { buildOpenAiTools } from './tools-schema'
 import { loadAgentSessionsWithMeta, saveAgentSessions, type AgentSession } from './store'
 import type { ToolExecutor, ToolResult } from '../tool-handlers'
 import type { AgentTask } from '../../shared/protocol'
+import { humanStepInput } from '../../shared/tools'
 import { TASK_PAUSE_REASON } from '../interrupt'
 
 export interface AgentUiEvent {
@@ -40,6 +41,7 @@ const SYSTEM_PROMPT = `你是 Duplex 浏览器的内置操作 agent。你可以�
 - 如果用户按下了急停快捷键接管了浏览器（工具结果里会提示"用户已接管"），立即停止操作并简短告知用户，等待其指示。
 - 任务标签在开始时固定；人切换活动标签后仍操作任务页。人持续滚动时读取和普通元素操作可以继续，保护人的焦点与阅读位置；不要反复等待人停止滚动。
 - 人点击、输入、导航或标注时，修改操作可能暂停而读取可继续。收到需要用户恢复或协调的结果时，继续必要读取并说明当前进度，等待用户指示，不重试修改动作。
+- 只在少量人能简单完成、工具难以可靠完成的单步操作上使用 request_human_step。说明已完成的工作、要人做的一步，以及可能已发出但结果不明的动作。
 - 涉及提交表单、发送消息、下单等敏感操作前，如果用户没有明确要求，先说明你将要做什么。
 - **默认服从用户**：用户的要求优先。除非会造成不可逆的损害、或触犯下面的敏感站点规则，不要替用户拒绝任务，也不要反复追问已说明过的事。
 - **敏感站点必须先取得授权**：邮箱、银行/支付、政务、身份认证（登录/SSO/改密）、医疗健康类站点属于敏感站点。第一次在这些站点上做任何操作（包括 navigate / snapshot）之前，先用一句话说明你要访问哪个站点、准备做什么，然后**停下来等用户明确同意**。没有同意就不要访问，也不要换新标签、换路径绕过去。
@@ -140,7 +142,7 @@ class ToolArgsAbortError extends Error {}
 export interface AgentDeps {
   getActiveTabId?: () => number | null
   getTaskTabId?: () => number | undefined
-  onRunStart?: (tabId?: number, opts?: { fromQueue?: boolean }) => void
+  onRunStart?: (tabId?: number, opts?: { fromQueue?: boolean; fromHandoff?: boolean }) => void
   onRunEnd?: () => void
   onTasksChanged?: (tasks: AgentTask[]) => void
   cancelTools?: () => void
@@ -440,7 +442,7 @@ export class AgentRuntime {
 
   listQueuedTasks(): AgentTask[] {
     return this.queued.filter(task => task.sessionId === this.currentId)
-      .map(({ id, text, paused }) => ({ id, text, paused }))
+      .map(({ id, text, paused, handoff }) => ({ id, text, paused, ...(handoff ? { handoff } : {}) }))
   }
 
   listTasks(): AgentTask[] {
@@ -457,7 +459,7 @@ export class AgentRuntime {
     if (!paused || this.activeTask?.id !== id || !this.abortCtl || this.abortCtl.signal.aborted) return false
     this.queued.unshift({
       ...this.activeTask,
-      tabId: this.activeTask.browserWrite?.tabId ?? this.deps?.getTaskTabId?.() ?? this.activeTask.tabId,
+      tabId: this.activeTask.handoff?.tabId ?? this.activeTask.browserWrite?.tabId ?? this.deps?.getTaskTabId?.() ?? this.activeTask.tabId,
       paused: true,
       started: true
     })
@@ -732,6 +734,8 @@ export class AgentRuntime {
     this.activeTask = opts?.task ?? { id: `run${++this.seq}`, text, tabId, sessionId: this.currentId, paused: false }
     const task = this.activeTask
     let resumedWrite = task.browserWrite
+    const handoff = task.handoff
+    task.handoff = undefined
     const ctl = new AbortController()
     this.abortCtl = ctl
     const pausedToolResult = (): string | undefined =>
@@ -740,7 +744,7 @@ export class AgentRuntime {
         : undefined
     this.notifyQueuedTasks()
     this.activeDone = new Promise<void>((resolve) => { this.finishRun = resolve })
-    this.deps?.onRunStart?.(tabId, { fromQueue: opts?.fromQueue })
+    this.deps?.onRunStart?.(tabId, { fromQueue: opts?.fromQueue, fromHandoff: Boolean(handoff) })
     // global watchdog: a run must never leave the panel stuck on "working"
     // (re-armed per auto-continue round so long multi-round tasks still get a
     // fresh 15-minute budget)
@@ -773,7 +777,9 @@ export class AgentRuntime {
     }
     this.messages.push({
       role: 'user',
-      content: opts?.task?.started
+      content: handoff
+        ? `我已交回任务：\n${text}\n请先重新观察标签页 ${handoff.tabId}，核对我是否完成了这一步：${handoff.step}\n核对后从下一步继续。`
+        : opts?.task?.started
         ? `我已恢复这个任务：\n${text}\n请先重新观察页面并核对上一步结果。已发出的操作可能已经生效，确认结果后再继续，避免重复执行。`
         : text
     })
@@ -844,6 +850,7 @@ export class AgentRuntime {
           content: assistantText ? stripThink(assistantText) : null,
           tool_calls: toolCalls
         })
+        let recoveryObserved = false
         for (const call of toolCalls) {
           if (ctl.signal.aborted) break
           const tPart = `t${++this.seq}`
@@ -893,6 +900,17 @@ export class AgentRuntime {
             if (resumedWrite && !observation && !RESUME_DISCOVERY_TOOLS.has(name)) {
               resultText = '上一步结果待确认。恢复后请先读取任务页面，再决定是否继续修改或提交。'
               isErr = true
+            } else if (name === 'request_human_step') {
+              const request = humanStepInput.safeParse(args)
+              const taskTab = this.deps?.getTaskTabId?.() ?? tabId
+              if (!request.success || taskTab == null) {
+                resultText = '需要有效的任务标签页，并说明已完成的工作和要人工完成的一步。'
+                isErr = true
+              } else {
+                task.handoff = { ...request.data, tabId: taskTab }
+                if (task.browserWrite?.tabId !== taskTab) task.browserWrite = { tool: name, tabId: taskTab }
+                resultText = `已暂停当前任务，等待用户操作标签页 ${taskTab} 并交回。\n已完成：${request.data.completed}\n请用户完成：${request.data.step}${request.data.uncertain ? `\n待核对：${request.data.uncertain}` : ''}`
+              }
             } else {
               const verifyClose = name === 'list_tabs' && resumedWrite?.tool === 'close_tab'
               const matchesTab = requestedTab == null || resumedWrite?.tabId == null || requestedTab === resumedWrite.tabId
@@ -933,13 +951,12 @@ export class AgentRuntime {
               if (!isErr && observation && task.browserWrite) {
                 const observedTab = this.deps?.getTaskTabId?.() ?? recoveryTab ?? requestedTab ?? tabId
                 if (task.browserWrite.tabId == null || observedTab === task.browserWrite.tabId) {
-                  task.browserWrite = undefined
-                  resumedWrite = undefined
+                  if (resumedWrite) recoveryObserved = true
+                  else task.browserWrite = undefined
                 }
               }
               if (!isErr && verifyClose && resumedWrite?.tabId != null && confirmsTabClosed(resultText, resumedWrite.tabId)) {
-                task.browserWrite = undefined
-                resumedWrite = undefined
+                recoveryObserved = true
               }
             }
           } catch (e) {
@@ -978,6 +995,15 @@ export class AgentRuntime {
             tool_call_id: call.id,
             content: truncateWithMarker(resultText, 30000)
           })
+          if (!isErr && call.function.name === 'request_human_step' && task.handoff &&
+              this.setTaskPaused(task.id, true)) {
+            throw new AbortedOperationError()
+          }
+        }
+        // Calls in the same response were chosen before the model saw the read result.
+        if (recoveryObserved) {
+          task.browserWrite = undefined
+          resumedWrite = undefined
         }
         if (step === MAX_STEPS - 1) reachedStepLimit = true
         }

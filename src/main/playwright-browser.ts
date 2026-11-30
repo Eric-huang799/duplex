@@ -286,7 +286,7 @@ async function humanScrolling(page: Page): Promise<boolean> {
   return page.evaluate(() => Number(document.documentElement.getAttribute('data-duplex-human-scroll-until')) > Date.now())
 }
 
-type InputMarker = { kind: string; target?: string; x?: number; y?: number; key?: string; keys?: string[]; text?: string; editTarget?: string }
+type InputMarker = { kind: string; target?: string; x?: number; y?: number; key?: string; keys?: string[]; text?: string; editTarget?: string; gestureId?: string; pointerDowns?: number }
 
 export function chordEventKeys(chord: string): string[] {
   const aliases: Record<string, string> = { Ctrl: 'Control', ControlOrMeta: process.platform === 'darwin' ? 'Meta' : 'Control', Cmd: 'Meta', Command: 'Meta', Space: ' ', Esc: 'Escape' }
@@ -387,12 +387,18 @@ async function waitReady(locator: Locator, page: Page, kind: 'click' | 'hover'):
 
 async function domClick(locator: Locator): Promise<unknown> {
   checkCancelled()
-  return locator.evaluate(el => {
-    if (!el.isConnected || ('disabled' in el && el.disabled)) throw new Error('目标已不可操作，请重新观察')
-    if (el instanceof HTMLElement) el.click()
-    else el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    return { clicked: true, mode: 'dom', note: '人工正在滚动，已保留焦点和页面位置' }
-  }, undefined, { timeout: 200 })
+  const target = await locator.elementHandle({ timeout: 1000 })
+  try {
+    checkCancelled()
+    return await target.evaluate(el => {
+      if (!el.isConnected || ('disabled' in el && el.disabled)) throw new Error('目标已不可操作，请重新观察')
+      if (el instanceof HTMLElement) el.click()
+      else el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      return { clicked: true, mode: 'dom', note: '人工正在滚动，已保留焦点和页面位置' }
+    })
+  } finally {
+    await target.dispose().catch(() => undefined)
+  }
 }
 
 async function showTarget(tab: Tab, locator: Locator, action: string): Promise<void> {
@@ -421,22 +427,6 @@ function assertUploadAllowed(files: string[]): void {
 }
 
 /**
- * 进程内输入会真实穿过浏览器输入管线，因此页面里的 overlay 会把我们自己的
- * 点击/滚动画报成"人工活动"，AI 随即被暂停——自己把自己踢下线。
- * 这个时间戳用于过滤 AI 点击可能产生的指针和滚动副作用。
- */
-let inputSuppressUntil = 0
-
-export function aiInputSuppressUntil(): number {
-  return inputSuppressUntil
-}
-
-/** 把"这是 AI 自己的输入"这个窗口往后推，覆盖自动滚动等副作用产生的事件。 */
-export function suppressHumanActivity(ms = 1200): void {
-  inputSuppressUntil = Math.max(inputSuppressUntil, Date.now() + ms)
-}
-
-/**
  * 进程内输入：用 `webContents.sendInputEvent` 模拟鼠标动作，不经过 CDP。
  *
  * 为什么值得做：CDP 的 `Input.dispatchMouseEvent` 与这里的输入都产生 trusted 事件，
@@ -447,7 +437,7 @@ export function suppressHumanActivity(ms = 1200): void {
 async function inputAction(
   tab: Tab,
   locator: Locator,
-  mode: 'click' | 'double' | 'hover'
+  mode: 'click' | 'hover'
 ): Promise<{ x: number; y: number } | null> {
   const wc = tab.view.webContents
   const readPoint = (el: Element): { x: number; y: number; ok: boolean } => {
@@ -457,7 +447,19 @@ async function inputAction(
     const y = Math.round(rect.top + rect.height / 2)
     const visible = rect.width > 1 && rect.height > 1 && style.visibility !== 'hidden' && style.display !== 'none'
     const inViewport = x > 0 && y > 0 && x < window.innerWidth && y < window.innerHeight
-    return { x, y, ok: visible && inViewport && window === window.top }
+    if (!visible || !inViewport || window !== window.top) return { x, y, ok: false }
+    let hit = el.ownerDocument.elementFromPoint(x, y)
+    while (hit?.shadowRoot) {
+      const inner = hit.shadowRoot.elementFromPoint(x, y)
+      if (!inner || inner === hit) break
+      hit = inner
+    }
+    while (hit) {
+      if (hit === el) return { x, y, ok: true }
+      const root = hit.getRootNode()
+      hit = hit.assignedSlot ?? hit.parentElement ?? (root instanceof ShadowRoot ? root.host : null)
+    }
+    return { x, y, ok: false }
   }
   let point = await locator.evaluate(readPoint).catch(() => null)
   if (!point || !point.ok) {
@@ -475,11 +477,8 @@ async function inputAction(
   }
   wc.sendInputEvent({ type: 'mouseMove', x: point.x, y: point.y })
   if (mode === 'hover') return { x: point.x, y: point.y }
-  // 先开抑制窗口：overlay 的 humanActivity 必须把这次输入认成 AI 的
-  inputSuppressUntil = Date.now() + 400
-  const clickCount = mode === 'double' ? 2 : 1
-  wc.sendInputEvent({ type: 'mouseDown', x: point.x, y: point.y, button: 'left', clickCount })
-  wc.sendInputEvent({ type: 'mouseUp', x: point.x, y: point.y, button: 'left', clickCount })
+  wc.sendInputEvent({ type: 'mouseDown', x: point.x, y: point.y, button: 'left', clickCount: 1 })
+  wc.sendInputEvent({ type: 'mouseUp', x: point.x, y: point.y, button: 'left', clickCount: 1 })
   return { x: point.x, y: point.y }
 }
 
@@ -583,7 +582,7 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
       }
       const x = imageX * capture.viewport.viewportWidth / capture.imageWidth
       const y = imageY * capture.viewport.viewportHeight / capture.imageHeight
-      await withAiInput(page, { kind: 'pointer', x, y }, async () => {
+      await withAiInput(page, { kind: 'pointer', gestureId: capture.id, x, y }, async () => {
         const viewport = await getViewport(page)
         checkCancelled()
         if (captures?.get(scope.actorId) !== capture) throw new Error('截图已失效，请重新截图再点击')
@@ -609,33 +608,31 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
       }
       if (isRefTarget(target)) await locatorForTarget(page, target, scope)
       const box = await locator!.boundingBox({ timeout: 200 })
-      const inputTarget = `${Date.now()}-${Math.random()}`
-      await locator!.evaluate((el, id) => el.setAttribute('data-ai-target', id), inputTarget, { timeout: 200 })
-      const marker = { kind: 'pointer', target: inputTarget, x: box ? box.x + box.width / 2 : undefined, y: box ? box.y + box.height / 2 : undefined }
+      const inputTarget = randomUUID()
+      await locator!.evaluate((el, id) => el.setAttribute('data-duplex-ai-target', id), inputTarget, { timeout: 200 })
+      const marker = { kind: 'pointer', target: inputTarget, gestureId: inputTarget,
+        pointerDowns: name === 'hover' ? 0 : name === 'dblclick' ? 2 : 1,
+        x: box ? box.x + box.width / 2 : undefined, y: box ? box.y + box.height / 2 : undefined }
       // 输入路径：默认优先进程内（无 CDP 会话），失败回退 Playwright。
       // DUPLEX_INPUT_PATH=cdp 可强制旧路径，用于 A/B 实测。
       const inputPath = (process.env['DUPLEX_INPUT_PATH'] ?? 'auto').toLowerCase()
       let inProcess: { x: number; y: number } | null = null
-      // Playwright 在点击前会自动把元素滚进视口，那会产生 scroll 事件，
-      // 被页面 overlay 报成"人工正在滚动"，于是 AI 刚点一下就被自己暂停。
-      // 两条路径都先开抑制窗口，把自己的动作和真人的动作分开。
-      suppressHumanActivity()
-      await withAiInput(page, marker, async () => {
-        if (inputPath !== 'cdp') {
-          inProcess = await inputAction(tab, locator!, name === 'hover' ? 'hover' : name === 'dblclick' ? 'double' : 'click')
-        }
-        if (inProcess) return
-        checkCancelled()
-        if (name === 'click') await locator!.click({ timeout: 1000, noWaitAfter: true })
-        else if (name === 'dblclick') await locator!.dblclick({ timeout: 1000, noWaitAfter: true })
-        else await locator!.hover({ timeout: 200 })
-      })
-      // 清掉临时标记：它是我们自己的指纹，不该留在页面 DOM 里
-      await locator!
-        .evaluate((el, id) => {
-          if (el.getAttribute('data-ai-target') === id) el.removeAttribute('data-ai-target')
-        }, inputTarget, { timeout: 200 })
-        .catch(() => undefined)
+      try {
+        await withAiInput(page, marker, async () => {
+          if (inputPath !== 'cdp' && name !== 'dblclick') {
+            inProcess = await inputAction(tab, locator!, name === 'hover' ? 'hover' : 'click')
+          }
+          if (inProcess) return
+          checkCancelled()
+          if (name === 'click') await locator!.click({ timeout: 1000, noWaitAfter: true })
+          else if (name === 'dblclick') await locator!.dblclick({ timeout: 1000, noWaitAfter: true })
+          else await locator!.hover({ timeout: 200 })
+        })
+      } finally {
+        await locator!.evaluate((el, id) => {
+          if (el.getAttribute('data-duplex-ai-target') === id) el.removeAttribute('data-duplex-ai-target')
+        }, inputTarget, { timeout: 200 }).catch(() => undefined)
+      }
       const cancelledAfterDispatch = isCancelled()
       await showTarget(tab, locator!, name)
       const payload = {
@@ -778,9 +775,17 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
       if (!(await waitReady(from, page, 'click'))) throw new Error('用户正在滚动；拖拽需要鼠标位置协调')
       checkCancelled()
       const fromBox = await from.boundingBox({ timeout: 200 })
-      const inputTarget = `${Date.now()}-${Math.random()}`
+      const inputTarget = randomUUID()
       await from.evaluate((el, id) => el.setAttribute('data-duplex-ai-target', id), inputTarget, { timeout: 200 })
-      await withAiInput(page, { kind: 'drag', target: inputTarget, x: fromBox ? fromBox.x + fromBox.width / 2 : undefined, y: fromBox ? fromBox.y + fromBox.height / 2 : undefined }, () => from.dragTo(to, { timeout: 250, noWaitAfter: true }))
+      try {
+        await withAiInput(page, { kind: 'drag', target: inputTarget, gestureId: inputTarget,
+          x: fromBox ? fromBox.x + fromBox.width / 2 : undefined, y: fromBox ? fromBox.y + fromBox.height / 2 : undefined
+        }, () => from.dragTo(to, { timeout: 1000, noWaitAfter: true }))
+      } finally {
+        await from.evaluate((el, id) => {
+          if (el.getAttribute('data-duplex-ai-target') === id) el.removeAttribute('data-duplex-ai-target')
+        }, inputTarget, { timeout: 200 }).catch(() => undefined)
+      }
       const draggedPayload = { dragged: true, from: args.from, to: args.to }
       return isCancelled() ? performedButCancelled('拖拽动作', draggedPayload) : draggedPayload
     }

@@ -1206,13 +1206,27 @@ export function SidePanel({
       {isAgent && tasks.length > 0 && (
         <ul className="agent-task-list" aria-label={t('panel.tasks')}>
           {tasks.map(task => (
-            <li key={`${task.backgroundSessionId ?? 'main'}:${task.id}`}>
-              <span title={task.text}>
-                {task.backgroundSessionId && `${t('panel.taskBackground')} · `}
-                {t(task.running ? 'panel.taskRunning' : task.paused ? 'panel.taskPaused' : 'panel.taskQueued')} · {task.text}
-              </span>
+            <li key={`${task.backgroundSessionId ?? 'main'}:${task.id}`} className={task.handoff ? 'agent-task-list__handoff' : undefined}>
+              <div className="agent-task-list__detail">
+                <span title={task.text}>
+                  {task.backgroundSessionId && `${t('panel.taskBackground')} · `}
+                  {t(task.handoff ? 'panel.handoffTask' : task.running ? 'panel.taskRunning' : task.paused ? 'panel.taskPaused' : 'panel.taskQueued')} · {task.text}
+                </span>
+                {task.handoff && (
+                  <dl>
+                    <dt>{t('panel.handoffCompleted')}</dt><dd>{task.handoff.completed}</dd>
+                    <dt>{t('panel.handoffStep')}</dt><dd>{task.handoff.step}</dd>
+                    {task.handoff.uncertain && <><dt>{t('panel.handoffUncertain')}</dt><dd>{task.handoff.uncertain}</dd></>}
+                  </dl>
+                )}
+              </div>
+              {task.handoff && (
+                <button type="button" className="send-btn" onClick={() => {
+                  if (task.handoff) void window.cobrowse.tabAction({ type: 'switchTab', tabId: task.handoff.tabId })
+                }}>{t('panel.handoffOpenTab')}</button>
+              )}
               <button type="button" className="send-btn" onClick={() => void window.cobrowse.agentPauseTask(task.id, !task.paused, task.backgroundSessionId)}>
-                {t(task.paused ? 'panel.resumeTask' : 'panel.pauseTask')}
+                {t(task.handoff ? 'panel.handoffReturn' : task.paused ? 'panel.resumeTask' : 'panel.pauseTask')}
               </button>
             </li>
           ))}

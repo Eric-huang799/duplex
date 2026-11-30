@@ -138,7 +138,7 @@ import type { AgentTask, ChatSendResult, ContentBounds } from '../shared/protoco
 import { isLlmProtocol } from '../shared/llm'
 import { duplexShimEnv, ensureOpenShim, extractHttpUrl } from './open-shim'
 import { CollaborationCoordinator, currentCaller, PAGE_READ_TOOLS, withCaller } from './collaboration'
-import { configurePlaywright, closePlaywright, aiInputSuppressUntil } from './playwright-browser'
+import { configurePlaywright, closePlaywright } from './playwright-browser'
 import { setIoLogger } from './cdp'
 import { printPage, savePageAsPdf, suggestedPdfName, type PrintableContents } from './printing'
 import { AppUpdater, type UpdaterLike } from './updater'
@@ -1830,7 +1830,10 @@ async function start(): Promise<void> {
       getAutoContinueRounds: () => loadSettings().agentAutoContinueRounds,
       onRunStart: (tabId, opts) => {
         collaboration.release('builtin')
-        if (tabId != null) { collaboration.bind('builtin', tabId); if (!opts?.fromQueue && !annotationTabState.get(tabId)) collaboration.resume(tabId, false) }
+        if (tabId != null) {
+          collaboration.bind('builtin', tabId)
+          if ((!opts?.fromQueue || opts.fromHandoff) && !annotationTabState.get(tabId)) collaboration.resume(tabId, false)
+        }
       },
       onRunEnd: () => collaboration.release('builtin'),
       onTasksChanged: publishBuiltinTasks,
@@ -1849,9 +1852,12 @@ async function start(): Promise<void> {
     getActiveTabId: () => tabs?.activeId ?? null,
     getTaskTabId: (callerId) => collaboration.boundTab(callerId),
     isToolAvailable: (name) => featureHost?.isToolAvailable(name) ?? true,
-    onStart: (callerId, tabId) => {
+    onStart: (callerId, tabId, fromHandoff) => {
       collaboration.release(callerId)
-      if (tabId != null) collaboration.bind(callerId, tabId)
+      if (tabId != null) {
+        collaboration.bind(callerId, tabId)
+        if (fromHandoff && !annotationTabState.get(tabId)) collaboration.resume(tabId, false)
+      }
     },
     onEnd: (callerId) => collaboration.release(callerId),
     cancelTools: (callerId) => { abortOperation({ owner: callerId }); denyAllPendingConfirms(callerId) },
@@ -3687,9 +3693,6 @@ function setupIpc(): void {
     ) => {
       if (ev?.kind === 'humanActivity') {
         const activity = ev.activity ?? 'input'
-        // Pointer actions can produce extra pointer and scroll events. The
-        // preload already filters attributed keys and text at the actual editor.
-        if ((activity === 'pointer' || activity === 'scroll') && Date.now() < aiInputSuppressUntil()) return
         const tabId = findTabIdBySender(_e.sender)
         if (tabId == null) return
         lastHumanActivityAt.set(tabId, Date.now())
