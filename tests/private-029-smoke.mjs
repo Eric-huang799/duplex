@@ -47,6 +47,22 @@ const frameFixtures = {
   '/frame-replaced': '<title>Replaced editor</title><label>Frame code <input id="code" value="new"></label>'
 }
 
+const visualFixture = `<!doctype html><meta charset="utf-8"><title>Canvas controls</title>
+<style>body{margin:0;min-height:1800px}canvas{position:absolute;left:80px;top:100px}output{position:absolute;top:320px}</style>
+<canvas width="320" height="180"></canvas><output>Canvas untouched</output>
+<script>
+const canvas=document.querySelector('canvas');
+const ctx=canvas.getContext('2d');
+ctx.fillStyle='#237453';ctx.fillRect(100,40,120,70);
+ctx.fillStyle='white';ctx.font='20px sans-serif';ctx.fillText('Apply',140,80);
+let applied=0;
+canvas.addEventListener('click',event=>{
+  if(event.offsetX>=100&&event.offsetX<=220&&event.offsetY>=40&&event.offsetY<=110){
+    document.querySelector('output').textContent='Canvas applied '+(++applied);
+  }
+});
+</script>`
+
 async function until(fn, timeout = 5000) {
   const deadline = Date.now() + timeout
   let last
@@ -188,6 +204,7 @@ try {
       return
     }
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+    if (url.pathname === '/visual') { response.end(visualFixture); return }
     if (Object.hasOwn(frameFixtures, url.pathname)) {
       const isolated = url.pathname === '/frames'
         ? `<iframe title="Separate origin" src="http://127.0.0.1:${isolatedFrameServer.address().port}/"></iframe>` : ''
@@ -296,6 +313,50 @@ try {
       assert.equal(await command('eval', url, "document.querySelector('#editor').contentDocument.querySelector('#code').value"), 'new')
     } finally {
       await panel(`window.cobrowse.tabAction({type:'closeTab',tabId:${frameTab}})`)
+    }
+  })
+  await check('uses a viewport screenshot to click a canvas control and rejects stale coordinates', async () => {
+    const visual = await mcp('mcp:canvas-visual')
+    const other = await mcp('mcp:canvas-other')
+    const tabId = JSON.parse(await visual.read('new_tab', { url: `${base}/visual` })).tabId
+    try {
+      const getScreenshot = async () => {
+        const shot = await visual.call('screenshot')
+        const image = shot.content.find(item => item.type === 'image')
+        assert.ok(image?.data, text(shot))
+        const geometry = JSON.parse(text(shot))
+        const png = Buffer.from(image.data, 'base64')
+        assert.equal(geometry.imageWidth, png.readUInt32BE(16))
+        assert.equal(geometry.imageHeight, png.readUInt32BE(20))
+        assert.ok(geometry.captureId)
+        return geometry
+      }
+      const shot = await getScreenshot()
+      const point = {
+        x: 240 * shot.imageWidth / shot.viewportWidth,
+        y: 175 * shot.imageHeight / shot.viewportHeight,
+        captureId: shot.captureId,
+        tabId
+      }
+      assert.equal((await other.call('click_at', point)).isError, true)
+      assert.equal((await visual.call('click_at', { ...point, x: shot.imageWidth })).isError, true)
+      assert.equal(JSON.parse(await visual.read('click_at', point)).clicked, true)
+      assert.match(await visual.read('snapshot'), /Canvas applied 1/)
+      assert.equal((await visual.call('click_at', point)).isError, true)
+
+      const newShot = await getScreenshot()
+      await visual.read('scroll', { dy: 400, tabId })
+      assert.equal((await visual.call('click_at', { ...point, captureId: newShot.captureId })).isError, true)
+      await visual.read('scroll', { dy: -400, tabId })
+      assert.match(await visual.read('snapshot'), /Canvas applied 1/)
+
+      const beforeRoundTrip = await getScreenshot()
+      await visual.read('scroll', { dy: 400, tabId })
+      await visual.read('scroll', { dy: -400, tabId })
+      assert.equal((await visual.call('click_at', { ...point, captureId: beforeRoundTrip.captureId })).isError, true)
+      assert.match(await visual.read('snapshot'), /Canvas applied 1/)
+    } finally {
+      await panel(`window.cobrowse.tabAction({type:'closeTab',tabId:${tabId}})`)
     }
   })
   await check('verifies a saved form by reopening the record and reading the stored value', async () => {

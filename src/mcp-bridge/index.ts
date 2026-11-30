@@ -243,7 +243,7 @@ async function callRemote(name: string, args: Record<string, unknown>): Promise<
   let lastErr: unknown = null
   // A disconnected response does not prove that an action was never executed.
   // Retry reads only; replaying a submit/click can duplicate a real effect.
-  const readOnly = new Set(['list_tabs', 'snapshot', 'query', 'get_html', 'screenshot', 'get_console', 'wait'])
+  const readOnly = new Set(['list_tabs', 'snapshot', 'query', 'get_html', 'read_value', 'screenshot', 'get_console', 'wait'])
   for (let attempt = 0; attempt < (readOnly.has(name) ? 2 : 1); attempt++) {
     try {
       const c = await getClient()

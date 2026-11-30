@@ -26,7 +26,7 @@ const errorText = (s: string): ToolResult => ({
   content: [{ type: 'text', text: s }],
   isError: true
 })
-const PAGE_TOOLS = new Set(['click', 'dblclick', 'hover', 'type', 'read_value', 'drag', 'select_option', 'upload', 'press', 'scroll', 'evaluate', 'screenshot', 'wait'])
+const PAGE_TOOLS = new Set(['click', 'click_at', 'dblclick', 'hover', 'type', 'read_value', 'drag', 'select_option', 'upload', 'press', 'scroll', 'evaluate', 'screenshot', 'wait'])
 
 function json(obj: unknown): string {
   try {
@@ -67,7 +67,10 @@ async function dispatch(
     }
     const result = await performPageAction(tab, name, args)
     if (name === 'screenshot') {
-      return { content: [{ type: 'image', data: (result as { png: string }).png, mimeType: 'image/png' }] }
+      const { png, ...metadata } = result as { png: string; captureId?: string }
+      const content: ToolContent[] = [{ type: 'image', data: png, mimeType: 'image/png' }]
+      if (metadata.captureId) content.push({ type: 'text', text: json(metadata) })
+      return { content }
     }
     return text(result === undefined ? 'returned undefined' : json(result))
   }

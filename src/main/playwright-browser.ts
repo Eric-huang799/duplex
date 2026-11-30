@@ -1,4 +1,5 @@
 /// <reference lib="dom" />
+import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
@@ -436,6 +437,37 @@ async function inputTypeInProcess(
   return typeof value === 'string' ? { value } : null
 }
 
+function getViewport(page: Page) {
+  return page.evaluate(() => {
+    const host = window as Window & { __duplexViewportChanges?: { count: number } }
+    if (!host.__duplexViewportChanges) {
+      const changes = host.__duplexViewportChanges = { count: 0 }
+      const changed = (): void => { changes.count++ }
+      window.addEventListener('scroll', changed, { capture: true, passive: true })
+      window.addEventListener('resize', changed, { passive: true })
+    }
+    return {
+      document: performance.timeOrigin,
+      url: location.href,
+      viewportWidth: innerWidth,
+      viewportHeight: innerHeight,
+      scrollX,
+      scrollY,
+      devicePixelRatio,
+      revision: host.__duplexViewportChanges.count
+    }
+  })
+}
+
+type Viewport = Awaited<ReturnType<typeof getViewport>>
+interface ViewportCapture {
+  id: string
+  viewport: Viewport
+  imageWidth: number
+  imageHeight: number
+}
+const viewportCaptures = new WeakMap<Tab, Map<string, ViewportCapture>>()
+
 export async function performPageAction(tab: Tab, name: string, args: Record<string, unknown>): Promise<unknown> {
   checkCancelled()
   const page = await pageForTab(tab)
@@ -445,6 +477,37 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
   const scope: RefScope = { tabId: tab.id, actorId: currentCaller(), registry: refRegistry }
   const locator = target ? await locatorForTarget(page, target, scope) : null
   switch (name) {
+    case 'click_at': {
+      const captures = viewportCaptures.get(tab)
+      const capture = captures?.get(scope.actorId)
+      if (!capture || capture.id !== args.captureId) throw new Error('截图已失效，请重新获取该标签页的视口截图')
+      const imageX = Number(args.x), imageY = Number(args.y)
+      if (!Number.isFinite(imageX) || !Number.isFinite(imageY) || imageX < 0 || imageY < 0 ||
+          imageX >= capture.imageWidth || imageY >= capture.imageHeight) {
+        throw new Error('点击位置超出截图边界')
+      }
+      if (await humanScrolling(page)) {
+        captures?.delete(scope.actorId)
+        throw new Error('用户正在滚动，请等待后重新截图')
+      }
+      const x = imageX * capture.viewport.viewportWidth / capture.imageWidth
+      const y = imageY * capture.viewport.viewportHeight / capture.imageHeight
+      await withAiInput(page, { kind: 'pointer', x, y }, async () => {
+        const viewport = await getViewport(page)
+        checkCancelled()
+        if (captures?.get(scope.actorId) !== capture) throw new Error('截图已失效，请重新截图再点击')
+        if (JSON.stringify(viewport) !== JSON.stringify(capture.viewport)) {
+          captures.delete(scope.actorId)
+          throw new Error('页面或视口已变化，请重新截图再点击')
+        }
+        // Consume before dispatch so an uncertain response cannot repeat a click.
+        captures.delete(scope.actorId)
+        await page.mouse.click(x, y)
+      })
+      overlaySend(tab, { kind: 'clickFx', x, y })
+      const payload = { clicked: true, x: imageX, y: imageY }
+      return isCancelled() ? performedButCancelled('坐标点击', payload) : payload
+    }
     case 'click':
     case 'dblclick':
     case 'hover': {
@@ -661,6 +724,7 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
     }
     case 'scroll': {
       if (await humanScrolling(page)) return { scrolled: false, note: '用户正在阅读滚动，已保留用户位置；请用 snapshot/query/get_html 继续读取' }
+      viewportCaptures.delete(tab)
       if (args.selector) {
         const selected = await locatorForTarget(page, String(args.selector), scope)
         checkCancelled()
@@ -736,6 +800,24 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
     }
     case 'screenshot': {
       const fullPage = args.fullPage === true
+      const viewport = fullPage ? undefined : await getViewport(page).catch(() => undefined)
+      const finish = async (png: Buffer) => {
+        const result = { png: png.toString('base64') }
+        if (!viewport || viewport.viewportWidth <= 0 || viewport.viewportHeight <= 0) return result
+        const after = await getViewport(page).catch(() => undefined)
+        checkCancelled()
+        if (JSON.stringify(after) !== JSON.stringify(viewport)) return result
+        const imageWidth = png.readUInt32BE(16), imageHeight = png.readUInt32BE(20)
+        const id = randomUUID()
+        let captures = viewportCaptures.get(tab)
+        if (!captures) viewportCaptures.set(tab, captures = new Map())
+        if (captures.size >= 16 && !captures.has(scope.actorId)) {
+          const oldest = captures.keys().next().value
+          if (oldest !== undefined) captures.delete(oldest)
+        }
+        captures.set(scope.actorId, { id, viewport, imageWidth, imageHeight })
+        return { ...result, captureId: id, imageWidth, imageHeight, viewportWidth: viewport.viewportWidth, viewportHeight: viewport.viewportHeight }
+      }
       // 视口截图用进程内 capturePage：不需要 Playwright 会话，也就没有 CDP 附着。
       // 整页截图仍走 Playwright（captureBeyondViewport 在进程内没有等价能力）。
       if (!fullPage) {
@@ -744,7 +826,7 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
           if (shot.length > 100) {
             cdp.logIo(`[io] 截图走进程内 capturePage（${shot.length} 字节）`)
             checkCancelled()
-            return { png: shot.toString('base64') }
+            return finish(shot)
           }
           cdp.logIo(`[io] 截图回退 Playwright：capturePage 返回空图（${shot.length} 字节）`)
         } catch (error) {
@@ -754,7 +836,7 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
       if (fullPage && await page.evaluate(() => document.documentElement.scrollHeight) > 20000) throw new Error('页面过长，请使用视口截图')
       const png = await page.screenshot({ type: 'png', fullPage, timeout: 5000 })
       checkCancelled()
-      return { png: png.toString('base64') }
+      return finish(png)
     }
     case 'wait': {
       const started = Date.now()

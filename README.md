@@ -73,7 +73,7 @@ It is not a browser wrapper around a remote agent. It is the browser.
 
 - **A real browser** — tabs, address bar with search (Baidu / Bing / Google), back / forward / reload, loading state, themes, a wallpaper start page, customizable keyboard shortcuts, a full bookmark manager and session restore.
 - **Human-first collaboration** — each AI task is bound to its tab. While you scroll, type or focus something, the AI keeps reading but pauses its own modifications on that page. A status bar lists human-controlled pages and hands each one back with a click.
-- **26 browser tools** — `snapshot` returns a compact DOM outline with element refs. Use `read_value` to read back field values, and Playwright-backed actions to click and type. Iframe locators, open shadow roots and cancellable waits are supported.
+- **27 browser tools** — `snapshot` returns a compact DOM outline with element refs. Use `read_value` to read back field values, and Playwright-backed actions to click and type. Iframe locators, open shadow roots and cancellable waits are supported.
 - **Panel-scoped agent control** — Codex and Claude Code get an MCP server only for a panel-driven launch or resume; opencode gets a dedicated `duplex` agent. Standalone agents do not get browser control and do not open Duplex on their own.
 - **Built-in agent** — connect any OpenAI-compatible provider (DeepSeek, Kimi, Qwen, GLM, Ollama, …), import providers from opencode, and let the browser drive itself with tools and skills.
 - **Visible actions** — a cursor ring, element highlight and status bar show what the AI is doing; page annotations let you draw a box, circle, arrow or point and attach a question.
@@ -224,6 +224,7 @@ The bridge proxies tool calls to the running app and can launch it when it is no
 | `get_html` / `query` | Raw HTML, or detailed info for elements matching a CSS selector |
 | `read_value` | Current input or textarea value, or rendered text from an editable region. Use `nextOffset` to read longer values in parts. |
 | `screenshot` | PNG screenshot of the visible page (for multimodal models) |
+| `click_at` | Click a point by pixel coordinates in the latest viewport screenshot. Use a fresh screenshot for each click. |
 | `click` / `dblclick` / `hover` | Click / double-click / hover through Playwright; `target` accepts an `eN` ref or a CSS selector, and the action waits for the element to be actionable |
 | `type` / `press` | Type text (optionally submitting) and press keys, including combos like `Control+A` |
 | `drag` | Real drag and drop from one point or element to another |

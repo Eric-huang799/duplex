@@ -161,7 +161,7 @@ const TRUNCATION_NOTICE_PART_ID = 'sys-history-truncated'
 type QueuedTaskEntry = AgentTask & { sessionId: string; tabId?: number; started?: true; needsObservation?: true }
 
 const BROWSER_WRITES = new Set([
-  'new_tab', 'close_tab', 'navigate', 'history', 'search', 'click', 'dblclick',
+  'new_tab', 'close_tab', 'navigate', 'history', 'search', 'click', 'click_at', 'dblclick',
   'type', 'press', 'scroll', 'hover', 'drag', 'select_option', 'upload', 'annotation_mode', 'evaluate'
 ])
 const OBSERVATION_TOOLS = new Set(['snapshot', 'query', 'get_html', 'read_value'])

@@ -102,7 +102,7 @@ export const toolDefs: ToolDef[] = [
   {
     name: 'screenshot',
     description:
-      'Take a PNG screenshot of the current tab. Returns an image (for vision-capable models).',
+      'Take a PNG screenshot of the current tab for a vision-capable model. A stable viewport screenshot also returns its image size and captureId for click_at.',
     input: {
       fullPage: z.boolean().optional().describe('Capture the full scrollable page (default false)'),
       tabId: z.number().optional()
@@ -114,6 +114,16 @@ export const toolDefs: ToolDef[] = [
       'Click an element, identified by a [ref] from snapshot (e.g. "e12", or "a<actor>:e12" in multi-agent sessions) or a CSS selector.',
     input: {
       target: z.string().describe(REF_TARGET_DESC),
+      tabId: z.number().optional()
+    }
+  },
+  {
+    name: 'click_at',
+    description: 'Click one point in a viewport screenshot, using that screenshot\'s pixel coordinates from the top-left corner. The captureId can be used only once. Refresh the screenshot after scrolling, resizing, or navigation.',
+    input: {
+      captureId: z.string().describe('Capture ID from the latest viewport screenshot of this tab'),
+      x: z.number().min(0).describe('Horizontal image pixel'),
+      y: z.number().min(0).describe('Vertical image pixel'),
       tabId: z.number().optional()
     }
   },
