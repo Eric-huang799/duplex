@@ -13,11 +13,13 @@ app.setAppPath?.(root)
 for (const method of ['show', 'showInactive', 'focus']) BrowserWindow.prototype[method] = function () {}
 for (const flag of ['disable-background-timer-throttling', 'disable-renderer-backgrounding',
   'disable-backgrounding-occluded-windows', 'disable-background-networking']) app.commandLine.appendSwitch(flag)
+app.commandLine.appendSwitch('host-resolver-rules', 'MAP frame-auth.duplex.test 127.0.0.1')
+app.commandLine.appendSwitch('no-proxy-server')
 app.on('web-contents-created', (_event, contents) => contents.setBackgroundThrottling(false))
 app.on('session-created', (session) => {
   session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, done) => {
     const host = new URL(details.url).hostname
-    done({ cancel: !['localhost', '127.0.0.1', '[::1]'].includes(host) })
+    done({ cancel: !['localhost', '127.0.0.1', '[::1]', 'frame-auth.duplex.test'].includes(host) })
   })
 })
 

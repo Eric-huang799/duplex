@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
-import { chromium, type Browser, type FrameLocator, type Page, type Locator } from 'playwright-core'
+import { chromium, type Browser, type Frame, type FrameLocator, type Page, type Locator } from 'playwright-core'
 import type { Tab } from './tabs'
 import * as cdp from './cdp'
 import * as scripts from './page-scripts'
@@ -138,6 +138,41 @@ export interface RefScope {
   actorId: string
   /** Test seam; production uses the process-wide registry. */
   registry?: RefRegistry
+  authorizeFrame?: FrameAuthorizer
+}
+
+export type FrameAuthorizer = (url: string) => Promise<void>
+
+function frameExpression(expression: string, url: string): string {
+  return `location.href === ${JSON.stringify(url)} ? (${expression}) : null`
+}
+
+async function authorizeFrame(frame: Frame, url: string, authorize?: FrameAuthorizer): Promise<void> {
+  if (!authorize || !/^(https?:\/\/|about:(?:blank|srcdoc)$)/i.test(url)) {
+    throw new Error('无法按站点权限访问这个 iframe 地址')
+  }
+  if (frame.isDetached() || frame.url() !== url) throw new Error('iframe 已换页，请重新 snapshot')
+  await authorize(url)
+  checkCancelled()
+  if (frame.isDetached() || frame.url() !== url) throw new Error('iframe 已换页，请重新 snapshot')
+}
+
+export async function snapshotFrame(tab: Tab, selector: string, expression: string, scope: RefScope) {
+  const page = await pageForTab(tab)
+  const locator = isRefTarget(selector)
+    ? await locatorForTarget(page, selector, scope)
+    : page.locator(selector)
+  const element = await locator.elementHandle({ timeout: 1500 })
+  try {
+    const handle = await element.contentFrame()
+    if (!handle) throw new Error('目标不是已加载的 iframe，请重新 snapshot')
+    const url = handle.url()
+    await authorizeFrame(handle, url, scope.authorizeFrame)
+    const raw = await handle.evaluate(frameExpression(expression, url)) as string | null
+    checkCancelled()
+    if (!raw || handle.isDetached() || handle.url() !== url) throw new Error('iframe 已换页，请重新 snapshot')
+    return { raw, frame: { handle, url } }
+  } finally { await element.dispose().catch(() => undefined) }
 }
 
 interface RefProbeResult {
@@ -164,8 +199,12 @@ export async function locatorForTarget(
     if (!scope) throw new Error('内部错误：解析 snapshot ref 需要标签与调用者信息')
     const registry = scope.registry ?? refRegistry
     const claim = registry.claim(scope.tabId, scope.actorId, target)
+    const frame = claim.snapshot.frame
+    if (frame) await authorizeFrame(frame.handle, frame.url, scope.authorizeFrame)
+    const context = frame?.handle ?? page
     const markValidatedRef = async (): Promise<string[] | null> => {
-      const probe = (await page.evaluate(scripts.buildRefProbeScript(claim.baseRef))) as RefProbeResult | null
+      const expression = scripts.buildRefProbeScript(claim.baseRef)
+      const probe = (await context.evaluate(frame ? frameExpression(expression, frame.url) : expression)) as RefProbeResult | null
       if (!probe || probe.error || !probe.fingerprint) {
         if (probe?.error === 'detached') {
           throw new Error(`ref "${claim.baseRef}" 已失效：元素已从页面移除，请重新 snapshot。`)
@@ -175,7 +214,8 @@ export async function locatorForTarget(
         )
       }
       registry.validate(claim, probe.documentToken ?? '', probe.fingerprint)
-      return page.evaluate((ref: string) => {
+      return context.evaluate(({ ref, expectedUrl }) => {
+        if (expectedUrl !== undefined && location.href !== expectedUrl) return null
         const state = (window as unknown as {
           __cobrowse?: { refMap?: Map<string, Element>; frameIds?: WeakMap<Element, string>; nextFrameId?: number }
         }).__cobrowse
@@ -200,7 +240,7 @@ export async function locatorForTarget(
         }
         el.setAttribute('data-duplex-ref', ref)
         return framePath
-      }, claim.baseRef)
+      }, { ref: claim.baseRef, expectedUrl: frame?.url })
     }
     // Electron's in-process snapshot can observe the new document before CDP's
     // execution context catches up. Revalidate before dispatching any action.
@@ -213,15 +253,32 @@ export async function locatorForTarget(
     if (!marked) {
       throw new Error(`ref "${claim.baseRef}" 在定位前消失，请重新 snapshot。`)
     }
-    let context: Page | FrameLocator = page
-    for (const id of marked) context = context.frameLocator(`iframe[data-duplex-frame-ref="${id}"]`)
-    return context.locator(`[data-duplex-ref="${claim.baseRef}"]`)
+    let locatorContext: Page | Frame | FrameLocator = context
+    for (const id of marked) locatorContext = locatorContext.frameLocator(`iframe[data-duplex-frame-ref="${id}"]`)
+    return locatorContext.locator(`[data-duplex-ref="${claim.baseRef}"]`)
   }
   const parts = target.split(/\s+>>>\s+/)
   if (parts.length === 1) return page.locator(target).first()
-  let frame = page.frameLocator(parts.shift()!)
-  while (parts.length > 1) frame = frame.frameLocator(parts.shift()!)
-  return frame.locator(parts[0]).first()
+  let root: Page | Locator = page
+  for (const selector of parts.slice(0, -1)) {
+    const el = await root.locator(selector).first().elementHandle({ timeout: 1500 })
+    try {
+      const frame = await el.contentFrame()
+      const id = await el.evaluate((element, candidate) => {
+        const child = (element as HTMLIFrameElement).contentDocument
+        if (!child || child.defaultView?.origin !== window.origin || !child.documentElement) return null
+        const attribute = 'data-duplex-frame-document'
+        const existing = child.documentElement.getAttribute(attribute)
+        if (existing && /^[a-f0-9-]{36}$/.test(existing)) return existing
+        child.documentElement.setAttribute(attribute, candidate)
+        return candidate
+      }, randomUUID())
+      if (!frame || !id) throw new Error('跨源 iframe 请先用 snapshot 的 frame 参数取得元素编号，再执行操作')
+      root = frame.locator(`html[data-duplex-frame-document="${id}"]`)
+    } finally { await el.dispose().catch(() => undefined) }
+    checkCancelled()
+  }
+  return root.locator(parts[parts.length - 1]).first()
 }
 
 async function humanScrolling(page: Page): Promise<boolean> {
@@ -240,9 +297,17 @@ export function chordEventKeys(chord: string): string[] {
 }
 
 /** Only the dispatch phase is marked; automatic waiting stays observable to humans. */
-async function withAiInput<T>(page: Page, marker: InputMarker, action: () => Promise<T>): Promise<T> {
+async function withAiInput<T>(page: Page, marker: InputMarker, action: () => Promise<T>, target?: Locator): Promise<T> {
   checkCancelled()
-  const marked = page.frames()
+  let marked = page.frames()
+  if (target) {
+    const element = await target.elementHandle({ timeout: 1000 })
+    try {
+      const frame = await element.ownerFrame()
+      if (!frame) throw new Error('输入目标所在的文档已关闭，请重新 snapshot')
+      marked = [frame]
+    } finally { await element.dispose().catch(() => undefined) }
+  }
   for (const frame of marked) {
     let value = marker
     if (frame.parentFrame() && marker.x != null && marker.y != null) {
@@ -468,13 +533,13 @@ interface ViewportCapture {
 }
 const viewportCaptures = new WeakMap<Tab, Map<string, ViewportCapture>>()
 
-export async function performPageAction(tab: Tab, name: string, args: Record<string, unknown>): Promise<unknown> {
+export async function performPageAction(tab: Tab, name: string, args: Record<string, unknown>, authorizeFrame?: FrameAuthorizer): Promise<unknown> {
   checkCancelled()
   const page = await pageForTab(tab)
   const target = String(args.target ?? '')
   // Snapshot refs are namespaced per caller; the fingerprint is checked in the
   // main-process registry against a read-only page probe.
-  const scope: RefScope = { tabId: tab.id, actorId: currentCaller(), registry: refRegistry }
+  const scope: RefScope = { tabId: tab.id, actorId: currentCaller(), registry: refRegistry, authorizeFrame }
   const locator = target ? await locatorForTarget(page, target, scope) : null
   switch (name) {
     case 'click_at': {
@@ -535,8 +600,8 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
         }
         if (inProcess) return
         checkCancelled()
-        if (name === 'click') await locator!.click({ timeout: 200, noWaitAfter: true })
-        else if (name === 'dblclick') await locator!.dblclick({ timeout: 200, noWaitAfter: true })
+        if (name === 'click') await locator!.click({ timeout: 1000, noWaitAfter: true })
+        else if (name === 'dblclick') await locator!.dblclick({ timeout: 1000, noWaitAfter: true })
         else await locator!.hover({ timeout: 200 })
       })
       // 清掉临时标记：它是我们自己的指纹，不该留在页面 DOM 里
@@ -611,14 +676,15 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
         if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return { value: el.value, rich: false }
         if (el instanceof HTMLElement && el.isContentEditable) return { value: el.innerText, rich: true }
         throw new Error('目标不是可追加文本的输入控件')
-      }, undefined, { timeout: 200 })
+      }, undefined, { timeout: 1000 })
       if (previous) next = previous.value + value
       // 进程内输入：先让页面聚焦并清空，再逐字符发真实 key 事件（不经过 CDP 的 DOM 操作）
       const typeInputPath = (process.env['DUPLEX_INPUT_PATH'] ?? 'auto').toLowerCase()
       let typeMode = 'playwright'
       if (clear && typeInputPath !== 'cdp') {
         suppressHumanActivity()
-        const typed = await inputTypeInProcess(tab, locator!, next, clear)
+        const typed = await withAiInput(page, { kind: 'process-type', text: next },
+          () => inputTypeInProcess(tab, locator!, next, clear), locator!)
         if (isCancelled()) {
           return performedButCancelled('输入动作', { filled: typed?.value === next, target, submitted: false })
         }
@@ -633,7 +699,7 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
       }
       if (typeMode !== 'process-input') {
         await withAiInput(page, { kind: 'type', text: previous?.rich ? value : next }, async () => {
-          if (!previous?.rich) return locator!.fill(next, { timeout: 200 })
+          if (!previous?.rich) return locator!.fill(next, { timeout: 1000 })
           if (!value) return
           await locator!.evaluate((el) => {
             if (!(el instanceof HTMLElement) || !el.isContentEditable) throw new Error('目标不再可编辑')
@@ -645,15 +711,15 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
             range.collapse(false)
             selection.removeAllRanges()
             selection.addRange(range)
-          }, undefined, { timeout: 200 })
+          }, undefined, { timeout: 1000 })
           checkCancelled()
           await page.keyboard.insertText(value)
-        })
+        }, locator!)
         const actual = await locator!.evaluate((el) => {
           if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return el.value
           if (el instanceof HTMLElement && el.isContentEditable) return el.innerText
           return null
-        }, undefined, { timeout: 200 })
+        }, undefined, { timeout: 1000 })
         if (actual !== null && actual !== next) {
           throw new Error(`输入后字段值与请求不一致（预期长度 ${next.length}，实际长度 ${actual.length}），未执行提交。请先核对字段当前状态。`)
         }
@@ -663,10 +729,12 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
       if (!cancelledAfterFill && args.submit) {
         if (typeMode === 'process-input') {
           const wc = tab.view.webContents
-          wc.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' })
-          wc.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' })
+          await withAiInput(page, { kind: 'key', key: 'Enter' }, async () => {
+            wc.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' })
+            wc.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' })
+          }, locator!)
         } else {
-          await withAiInput(page, { kind: 'key', key: 'Enter' }, () => locator!.press('Enter', { timeout: 200, noWaitAfter: true }))
+          await withAiInput(page, { kind: 'key', key: 'Enter' }, () => locator!.press('Enter', { timeout: 1000, noWaitAfter: true }), locator!)
         }
       }
       const payload = {

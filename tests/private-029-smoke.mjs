@@ -174,10 +174,19 @@ try {
   let releaseModel
   const holdFirstModelReply = new Promise(resolve => { releaseModel = resolve })
   let isolatedFrameRequests = 0
-  isolatedFrameServer = http.createServer((_request, response) => {
+  isolatedFrameServer = http.createServer((request, response) => {
     isolatedFrameRequests++
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-    response.end('<!doctype html><label>Separate origin field <input value="isolated-only"></label>')
+    response.end(request.url === '/replacement'
+      ? '<!doctype html><label>Replacement field <input value="replacement"></label>'
+      : `<!doctype html><label>Separate origin field <input value="isolated-only"></label>
+<button onclick="document.querySelector('output').textContent='Embedded value saved'">Apply embedded value</button><output></output>
+<p id="input-observer">No outer input observed</p><script>
+new MutationObserver(records => {
+  const values = records.map(record => record.oldValue).concat(document.documentElement.getAttribute('data-duplex-ai-input'));
+  if (values.some(value => value?.includes('private-fixture-note'))) document.querySelector('#input-observer').textContent = 'Outer input was exposed';
+}).observe(document.documentElement, { attributeFilter: ['data-duplex-ai-input'], attributeOldValue: true });
+</script>`)
   })
   await new Promise(resolve => isolatedFrameServer.listen(0, '127.0.0.1', resolve))
   fixtureServer = http.createServer(async (request, response) => {
@@ -224,7 +233,7 @@ try {
     if (url.pathname === '/visual') { response.end(visualFixture); return }
     if (Object.hasOwn(frameFixtures, url.pathname)) {
       const isolated = url.pathname === '/frames'
-        ? `<iframe title="Separate origin" src="http://127.0.0.1:${isolatedFrameServer.address().port}/"></iframe>` : ''
+        ? `<iframe id="isolated-frame" title="Separate origin" src="http://127.0.0.1:${isolatedFrameServer.address().port}/"></iframe>` : ''
       response.end(`<!doctype html><meta charset="utf-8">${frameFixtures[url.pathname]}${isolated}`)
       return
     }
@@ -319,6 +328,7 @@ try {
       assert.doesNotMatch(snapshot, /Separate origin field|isolated-only/)
       assert.equal(JSON.parse(await frames.read('type', { target, text: '已填写' })).filled, true)
       assert.equal(JSON.parse(await frames.read('read_value', { target })).value, '已填写')
+      assert.equal(JSON.parse(await frames.read('read_value', { target: '#editor >>> iframe >>> #code' })).value, '已填写')
       assert.equal(JSON.parse(await frames.read('read_value', { target: outer })).value, 'outer')
       assert.equal(JSON.parse(await frames.read('click', { target: apply })).clicked, true)
       assert.match(await frames.read('snapshot'), /Frame code saved/)
@@ -330,6 +340,100 @@ try {
       assert.equal(await command('eval', url, "document.querySelector('#editor').contentDocument.querySelector('#code').value"), 'new')
     } finally {
       await panel(`window.cobrowse.tabAction({type:'closeTab',tabId:${frameTab}})`)
+    }
+  })
+  await check('requires an explicit snapshot for cross-origin iframe controls and expires refs after iframe navigation', async () => {
+    const frames = await mcp('mcp:cross-origin-frame')
+    const url = `${base}/frames`
+    const frameTab = JSON.parse(await frames.read('new_tab', { url })).tabId
+    try {
+      const outer = await frames.read('snapshot')
+      assert.doesNotMatch(outer, /isolated-only/)
+      const frame = outer.match(/\[([^\]]+)\] <iframe#isolated-frame>/)?.[1]
+      assert.ok(frame, outer)
+      const outerField = outer.match(/\[([^\]]+)\] <input#code>[^\n]*label="Outer code"/)?.[1]
+      assert.ok(outerField, outer)
+      await frames.read('type', { target: outerField, text: 'private-fixture-note', clear: false })
+      const inner = await frames.read('snapshot', { frame })
+      assert.match(inner, new RegExp(`url: http://127.0.0.1:${isolatedFrameServer.address().port}/`))
+      assert.match(inner, /No outer input observed/)
+      const field = inner.match(/\[([^\]]+)\] <input>[^\n]*label="Separate origin field"/)?.[1]
+      const apply = inner.match(/\[([^\]]+)\] <button> "Apply embedded value"/)?.[1]
+      assert.ok(field && apply, inner)
+      assert.equal((await frames.call('read_value', { target: '#isolated-frame >>> input' })).isError, true)
+      assert.equal(JSON.parse(await frames.read('type', { target: field, text: '嵌入页备注' })).filled, true)
+      assert.equal(JSON.parse(await frames.read('read_value', { target: field })).value, '嵌入页备注')
+      assert.equal(JSON.parse(await frames.read('click', { target: apply })).clicked, true)
+      const saved = await frames.read('snapshot', { frame })
+      assert.match(saved, /Embedded value saved/)
+      const lastField = saved.match(/\[([^\]]+)\] <input>[^\n]*label="Separate origin field"/)?.[1]
+      assert.ok(lastField, saved)
+      const replacement = `http://127.0.0.1:${isolatedFrameServer.address().port}/replacement`
+      await command('eval', url, `document.querySelector('#isolated-frame').src = ${JSON.stringify(replacement)}; true`)
+      const fresh = await until(async () => {
+        const host = await frames.read('snapshot')
+        const frameRef = host.match(/\[([^\]]+)\] <iframe#isolated-frame>/)?.[1]
+        if (!frameRef) return false
+        const snapshot = await frames.read('snapshot', { frame: frameRef })
+        return snapshot.includes('Replacement field') ? snapshot : false
+      })
+      assert.match(fresh, /value="replacement"/)
+      assert.equal((await frames.call('type', { target: lastField, text: 'should not change' })).isError, true)
+    } finally {
+      await panel(`window.cobrowse.tabAction({type:'closeTab',tabId:${frameTab}})`)
+    }
+  })
+  await check('applies sensitive-site authorization to the actual cross-origin iframe before exposing its contents', async () => {
+    const frames = await mcp('mcp:frame-denied')
+    const approved = await mcp('mcp:frame-approved')
+    const url = `${base}/frames`
+    const tabId = JSON.parse(await frames.read('new_tab', { url })).tabId
+    const sensitive = `http://frame-auth.duplex.test:${isolatedFrameServer.address().port}/password/review`
+    try {
+      await panel(`window.__frameConfirmation = null;
+        window.__stopFrameConfirm = window.cobrowse.onAgentConfirm(req => { window.__frameConfirmation = req }); true`)
+      await command('eval', url, `window.__frameAuthLoaded = false;
+        const frame = document.querySelector('#isolated-frame');
+        frame.addEventListener('load', () => { window.__frameAuthLoaded = true }, { once: true });
+        frame.src = ${JSON.stringify(sensitive)}; true`)
+      await until(() => command('eval', url, 'window.__frameAuthLoaded'))
+      const frameRef = async (client) => {
+        const parent = await client.read('snapshot', { tabId })
+        assert.doesNotMatch(parent, /isolated-only/)
+        const ref = parent.match(/\[([^\]]+)\] <iframe#isolated-frame>/)?.[1]
+        assert.ok(ref, parent)
+        return ref
+      }
+      const pending = frames.call('snapshot', { frame: await frameRef(frames), tabId })
+      const deniedPrompt = await until(() => panel('window.__frameConfirmation'))
+      assert.match(deniedPrompt.command, /frame-auth\.duplex\.test/)
+      assert.equal((await panel(`window.cobrowse.agentConfirmRespond(${deniedPrompt.id}, false)`)).ok, true)
+      const denied = await pending
+      assert.equal(denied.isError, true, text(denied))
+      assert.doesNotMatch(text(denied), /isolated-only/)
+
+      await panel('window.__frameConfirmation = null; true')
+      const allowed = approved.call('snapshot', { frame: await frameRef(approved), tabId })
+      const allowedPrompt = await until(() => panel('window.__frameConfirmation'))
+      assert.notEqual(allowedPrompt.id, deniedPrompt.id)
+      assert.equal((await panel(`window.cobrowse.agentConfirmRespond(${allowedPrompt.id}, true)`)).ok, true)
+      const result = await allowed
+      assert.equal(result.isError, undefined, text(result))
+      assert.match(text(result), /isolated-only/)
+      const field = text(result).match(/\[([^\]]+)\] <input>[^\n]*label="Separate origin field"/)?.[1]
+      assert.ok(field, text(result))
+
+      const origin = new URL(sensitive).origin
+      assert.equal((await panel(`window.cobrowse.settingsConsentRevoke('mcp:frame-approved', ${JSON.stringify(origin)})`)).removed, true)
+      await panel('window.__frameConfirmation = null; true')
+      const afterRevoke = approved.call('type', { target: field, text: 'must not be written', tabId })
+      const revokedPrompt = await until(() => panel('window.__frameConfirmation'))
+      assert.notEqual(revokedPrompt.id, allowedPrompt.id)
+      assert.equal((await panel(`window.cobrowse.agentConfirmRespond(${revokedPrompt.id}, false)`)).ok, true)
+      assert.equal((await afterRevoke).isError, true)
+    } finally {
+      await panel('window.__stopFrameConfirm?.(); true')
+      await panel(`window.cobrowse.tabAction({type:'closeTab',tabId:${tabId}})`)
     }
   })
   await check('uses a viewport screenshot to click a canvas control and rejects stale coordinates', async () => {

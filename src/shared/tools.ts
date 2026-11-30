@@ -65,8 +65,11 @@ export const toolDefs: ToolDef[] = [
   {
     name: 'snapshot',
     description:
-      'Text snapshot: compact DOM outline with [eN] refs for actionable/labeled elements, including controls nested in same-origin iframes. Use refs with click/type/read_value. In multi-agent sessions pass namespaced refs [a<actor>:eN] back exactly as shown. Take a fresh snapshot after the page or frame changes.',
-    input: { tabId: z.number().optional() }
+      'Text snapshot: compact DOM outline with [eN] refs for actionable/labeled elements, including controls nested in same-origin iframes. Pass frame to inspect one embedded document under its own site authorization. Use refs with click/type/read_value and refresh after the page or frame changes.',
+    input: {
+      tabId: z.number().optional(),
+      frame: z.string().optional().describe('The iframe ref from a snapshot, or a CSS selector matching one iframe')
+    }
   },
   {
     name: 'get_html',

@@ -220,7 +220,7 @@ node C:\path\to\Duplex\dist-bridge\index.cjs
 |---|---|
 | `list_tabs` / `new_tab` / `close_tab` / `switch_tab` | 标签管理——人与 AI 共用同一批标签 |
 | `navigate` / `search` / `history` | 打开网址（非 URL 自动转为搜索）、搜索（默认百度，可选 Bing / Google）、后退 / 前进 / 刷新 |
-| `snapshot` | 返回带 `[eN]` 元素编号的 DOM 大纲，包含同源 iframe 内的控件 |
+| `snapshot` | 返回带元素编号的 DOM 大纲。同源 iframe 内的控件直接显示。传入 `frame` 指定单个 iframe 后，可按嵌入页自己的站点权限读取其内容。 |
 | `get_html` / `query` | 原始 HTML，或按 CSS 选择器查询元素详情 |
 | `read_value` | 读取输入框、文本域的当前值或编辑区的显示文本。较长内容可按 `nextOffset` 分段读取。 |
 | `screenshot` | 可视区域 PNG 截图（供多模态模型） |

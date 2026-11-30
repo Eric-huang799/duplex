@@ -14,6 +14,8 @@
  * 页面里**不新增**任何 DOM 属性或全局变量：指纹只在快照返回值和本模块之间流动。
  */
 
+import type { Frame } from 'playwright-core'
+
 export interface RefFingerprint {
   /** 小写标签名，如 button。 */
   tag: string
@@ -153,6 +155,7 @@ export interface RefSnapshotRecord {
   documentToken: string
   capturedAt: number
   refs: Map<string, RefFingerprint>
+  frame?: { handle: Frame; url: string }
 }
 
 export interface RefClaim {
@@ -230,7 +233,8 @@ export class RefRegistry {
     tabId: number,
     actorId: string,
     documentToken: string,
-    entries: ReadonlyArray<SnapshotRefEntry>
+    entries: ReadonlyArray<SnapshotRefEntry>,
+    frame?: RefSnapshotRecord['frame']
   ): void {
     this.pruneIdle()
     const now = this.now()
@@ -242,7 +246,7 @@ export class RefRegistry {
       if (!PLAIN_REF.test(entry.ref)) continue
       refs.set(entry.ref, normalizeFingerprint(entry.fingerprint))
     }
-    actor.snapshots.push({ documentToken: documentToken || '', capturedAt: now, refs })
+    actor.snapshots.push({ documentToken: documentToken || '', capturedAt: now, refs, ...(frame ? { frame } : {}) })
     while (actor.snapshots.length > this.maxSnapshots) actor.snapshots.shift()
     actor.updatedAt = now
     tab.actors.set(actorId, actor)

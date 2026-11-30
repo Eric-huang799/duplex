@@ -6,7 +6,7 @@ import { parseSnapshotEnvelope, refRegistry } from './ref-registry'
 import { markAiActive, overlaySend, takeoverHint } from './overlay'
 import { currentLang } from './i18n'
 import { operationSignal } from './interrupt'
-import { performPageAction } from './playwright-browser'
+import { performPageAction, snapshotFrame, type FrameAuthorizer } from './playwright-browser'
 import { hasExplicitScheme, isAllowedNavigationUrl, resolveAddress } from '../shared/url'
 import { DEFAULT_ENGINE, SEARCH_ENGINES, searchUrl } from '../shared/search'
 
@@ -41,11 +41,11 @@ const interruptedText = (): ToolResult =>
 
 export function createToolExecutor(
   tabs: TabManager,
-  opts?: { getSearchEngine?: () => string | undefined; isHumanBusy?: () => boolean }
+  opts?: { getSearchEngine?: () => string | undefined; isHumanBusy?: () => boolean; authorizeFrame?: FrameAuthorizer }
 ): ToolExecutor {
   return async (name, args) => {
     try {
-      return await dispatch(tabs, name, args ?? {}, opts?.getSearchEngine, opts?.isHumanBusy)
+      return await dispatch(tabs, name, args ?? {}, opts?.getSearchEngine, opts?.isHumanBusy, opts?.authorizeFrame)
     } catch (e) {
       return errorText(`Error in ${name}: ${(e as Error)?.message ?? String(e)}`)
     }
@@ -57,7 +57,8 @@ async function dispatch(
   name: string,
   args: Record<string, unknown>,
   getEngine?: () => string | undefined,
-  isHumanBusy?: () => boolean
+  isHumanBusy?: () => boolean,
+  authorizeFrame?: FrameAuthorizer
 ): Promise<ToolResult> {
   if (PAGE_TOOLS.has(name)) {
     const tab = tabs.requireTab(args.tabId as number | undefined)
@@ -65,7 +66,7 @@ async function dispatch(
     if (!['wait', 'screenshot', 'evaluate', 'read_value'].includes(name)) {
       overlaySend(tab, { kind: 'status', text: `AI 正在执行 ${name}`, hint: takeoverHint(), tone: 'busy', ttl: 2400 })
     }
-    const result = await performPageAction(tab, name, args)
+    const result = await performPageAction(tab, name, args, authorizeFrame)
     if (name === 'screenshot') {
       const { png, ...metadata } = result as { png: string; captureId?: string }
       const content: ToolContent[] = [{ type: 'image', data: png, mimeType: 'image/png' }]
@@ -237,12 +238,17 @@ async function dispatch(
       // namespaced as a<actor>:eN so two agents cannot mix up e12/e13.
       const actorId = currentCaller()
       const namespaced = refRegistry.hasOtherActor(tab.id, actorId)
+      const expression = scripts.buildSnapshotScript(namespaced ? refRegistry.actorTag(actorId) : undefined)
+      if (typeof args.frame === 'string') {
+        const { raw, frame } = await snapshotFrame(tab, args.frame, expression, { tabId: tab.id, actorId, authorizeFrame })
+        const envelope = parseSnapshotEnvelope(raw)
+        if (!envelope) return errorText('无法读取 iframe 的快照，请重新 snapshot')
+        refRegistry.recordSnapshot(tab.id, actorId, envelope.documentToken, envelope.refs, frame)
+        return text(envelope.outline)
+      }
       let outline: string | null = null
       let evalError: string | null = null
       try {
-        const expression = scripts.buildSnapshotScript(
-          namespaced ? refRegistry.actorTag(actorId) : undefined
-        )
         const raw = await cdp.evalInPage<string>(tab, expression)
         if (typeof raw === 'string' && raw) {
           const envelope = parseSnapshotEnvelope(raw)

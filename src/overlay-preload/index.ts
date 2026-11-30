@@ -815,6 +815,7 @@ function installHumanActivity(): void {
           || (keys.includes('Backspace') && event.inputType === 'deleteContentBackward')
           || (keys.includes('Delete') && event.inputType === 'deleteContentForward')
       if (event instanceof InputEvent && marker.kind === 'type') return event.data === marker.text
+      if (event instanceof InputEvent && marker.kind === 'process-type') return Boolean(event.data && marker.text?.includes(event.data))
     } catch {}
     return false
   }

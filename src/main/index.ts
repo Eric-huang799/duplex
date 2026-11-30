@@ -1586,6 +1586,10 @@ async function start(): Promise<void> {
   }
 
   const execute = createToolExecutor(tabs!, {
+    authorizeFrame: async (url) => {
+      const gate = await ensureAgentAccess(url, currentCaller())
+      if (!gate.ok) throw new Error(gate.error)
+    },
     getSearchEngine: () => loadSettings().searchEngine,
     // A new tab is shown to the human unless they are actively using the
     // current page (fresh trusted input) or are annotating on it.
