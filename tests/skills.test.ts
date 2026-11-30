@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   __setRootsForTest,
   importSkillFromFolder,
@@ -81,6 +81,22 @@ afterEach(() => {
 })
 
 describe('listSkills', () => {
+  it('loads skills from the selected data profile without discovering home skills', () => {
+    __setRootsForTest()
+    const home = path.join(tmpRoot, 'fake-home')
+    writeFixture(path.join(home, '.claude', 'skills', 'home', 'SKILL.md'), '# Home skill\n')
+    writeFixture(path.join(tmpRoot, 'skills', 'profile', 'SKILL.md'), '# Profile skill\n')
+    const homeDir = vi.spyOn(os, 'homedir').mockReturnValue(home)
+    try {
+      expect(listSkills().map(skill => skill.id)).toEqual(['duplex/profile'])
+      expect(readSkillMarkdown('claude/home').ok).toBe(false)
+      delete process.env['DUPLEX_DATA_DIR']
+      expect(listSkills().map(skill => skill.id)).toEqual(['claude/home'])
+    } finally {
+      homeDir.mockRestore()
+    }
+  })
+
   it('scans both roots recursively and parses frontmatter', () => {
     const skills = listSkills()
     const ids = skills.map((s) => s.id)

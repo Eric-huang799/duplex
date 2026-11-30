@@ -11,6 +11,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { cobrowseDir } from '../../shared/endpoint'
 
 export interface SkillInfo {
   id: string
@@ -54,12 +55,13 @@ export function __setRootsForTest(duplexRoot?: string, claudeRoot?: string): voi
 }
 
 function roots(): SkillRoots {
-  return (
-    testRoots ?? {
-      duplex: path.join(os.homedir(), '.cobrowse', 'skills'),
-      claude: path.join(os.homedir(), '.claude', 'skills')
-    }
-  )
+  if (testRoots) return testRoots
+  const profile = cobrowseDir()
+  return {
+    duplex: path.join(profile, 'skills'),
+    // Isolated profiles may expose their own skills to the model.
+    claude: path.join(process.env['DUPLEX_DATA_DIR'] ? profile : os.homedir(), '.claude', 'skills')
+  }
 }
 
 function stateFilePath(): string {
