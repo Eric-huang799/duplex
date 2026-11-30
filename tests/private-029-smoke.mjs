@@ -323,6 +323,42 @@ new MutationObserver(records => {
       }
     })
   }
+  await check('trusted input interrupts in-flight native typing without sending Enter', async () => {
+    const url = `${base}/a`
+    const value = 'x'.repeat(650)
+    await command('eval', url, `(() => {
+      const field = document.querySelector('#notes');
+      field.addEventListener('keydown', event => {
+        if (event.key === 'Enter') field.dataset.submitted = 'yes';
+      });
+      return true;
+    })()`)
+    const typing = A.call('type', { target: '#notes', text: value, submit: true, tabId: tabA })
+    try {
+      await until(() => command('eval', url, `(() => {
+        const marker = JSON.parse(document.documentElement.getAttribute('data-duplex-ai-input') || 'null');
+        const current = document.querySelector('#notes').value;
+        return marker?.kind === 'process-type' && /^x{3,100}$/.test(current);
+      })()`))
+      await command('insert-text', url, '人工接手')
+      await until(async () => (await panel('window.cobrowse.collaborationGet()')).tabs.find(tab => tab.tabId === tabA)?.paused)
+      const result = await typing
+      assert.equal(result.isError, undefined, text(result))
+      assert.equal(JSON.parse(text(result)).cancelled, true)
+      assert.equal(JSON.parse(text(result)).submitted, false)
+      const state = await command('eval', url, `(() => {
+        const field = document.querySelector('#notes');
+        return { value: field.value, submitted: field.dataset.submitted };
+      })()`)
+      assert.match(state.value, /^x+人工接手x*$/)
+      assert.ok(state.value.length < value.length / 2)
+      assert.equal(state.submitted, undefined)
+    } finally {
+      await typing.catch(() => undefined)
+      await command('eval', url, "delete document.querySelector('#notes').dataset.submitted; true")
+      assert.equal((await panel(`window.cobrowse.collaborationResume(${tabA})`)).ok, true)
+    }
+  })
   await check('does not report success or submit when the field rejects part of the input', async () => {
     const result = await A.call('type', { target: '#limited', text: 'abcdef', submit: true, tabId: tabA })
     assert.equal(result.isError, true, text(result))

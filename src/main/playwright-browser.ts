@@ -423,7 +423,7 @@ function assertUploadAllowed(files: string[]): void {
 /**
  * 进程内输入会真实穿过浏览器输入管线，因此页面里的 overlay 会把我们自己的
  * 点击/滚动画报成"人工活动"，AI 随即被暂停——自己把自己踢下线。
- * 这个时间戳是给主进程用的抑制窗口：窗口期内的 humanActivity 事件不是人产生的。
+ * 这个时间戳用于过滤 AI 点击可能产生的指针和滚动副作用。
  */
 let inputSuppressUntil = 0
 
@@ -708,7 +708,6 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
       const typeInputPath = (process.env['DUPLEX_INPUT_PATH'] ?? 'auto').toLowerCase()
       let typeMode = 'playwright'
       if (clear && typeInputPath !== 'cdp') {
-        suppressHumanActivity()
         const typed = await withAiInput(page, { kind: 'process-type', text: next },
           () => inputTypeInProcess(tab, locator!, next, clear), locator!)
         if (isCancelled()) {

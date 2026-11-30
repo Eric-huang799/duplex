@@ -3686,13 +3686,12 @@ function setupIpc(): void {
       }
     ) => {
       if (ev?.kind === 'humanActivity') {
-        // 进程内输入（sendInputEvent）会真的穿过输入管线，页面里的 overlay 会把
-        // 我们自己发出的点击/滚动画报成人工活动，于是 AI 刚动一下就被自己暂停。
-        // 抑制窗口内的事件不是人产生的，直接忽略。
-        if (Date.now() < aiInputSuppressUntil()) return
+        const activity = ev.activity ?? 'input'
+        // Pointer actions can produce extra pointer and scroll events. The
+        // preload already filters attributed keys and text at the actual editor.
+        if ((activity === 'pointer' || activity === 'scroll') && Date.now() < aiInputSuppressUntil()) return
         const tabId = findTabIdBySender(_e.sender)
         if (tabId == null) return
-        const activity = ev.activity ?? 'input'
         lastHumanActivityAt.set(tabId, Date.now())
         const ownsTask = collaboration.hasTask(tabId)
         if (activity === 'scroll' || ownsTask) collaboration.humanActivity(tabId, activity)
