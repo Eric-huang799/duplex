@@ -52,6 +52,9 @@ function snapshotFixture() {
     scrollY: 0,
     getComputedStyle: () => ({ visibility: 'visible', display: 'block', opacity: '1' })
   }
+  Object.assign(ctx.document, { defaultView: ctx.window })
+  Object.assign(ctx.window, { getComputedStyle: ctx.getComputedStyle })
+  for (const el of [button, body]) Object.assign(el, { ownerDocument: ctx.document })
   return { ctx, button }
 }
 
@@ -66,7 +69,7 @@ function fakePage(probe: () => unknown) {
         return probe()
       }
       markerWrites++
-      return true
+      return []
     },
     locator: (selector: string) => ({ selector })
   }

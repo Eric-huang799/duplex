@@ -220,7 +220,7 @@ The bridge proxies tool calls to the running app and can launch it when it is no
 |---|---|
 | `list_tabs` / `new_tab` / `close_tab` / `switch_tab` / `resume_tab` | Tab management — human and AI share the same tabs; `resume_tab` clears a stale lock or a human-handover pause |
 | `navigate` / `search` / `history` | Open a URL (auto-searches if not a URL), search (Baidu default, or Bing / Google), back / forward / reload |
-| `snapshot` | Page as text — compact DOM outline; interactive elements carry `[eN]` refs |
+| `snapshot` | Compact DOM outline with `[eN]` refs for interactive elements, including those inside same-origin iframes |
 | `get_html` / `query` | Raw HTML, or detailed info for elements matching a CSS selector |
 | `read_value` | Current input or textarea value, or rendered text from an editable region. Use `nextOffset` to read longer values in parts. |
 | `screenshot` | PNG screenshot of the visible page (for multimodal models) |

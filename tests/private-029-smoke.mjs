@@ -14,9 +14,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'duplex-private029-'))
 const scrollOnly = process.env.DUPLEX_SMOKE_SCROLL_ONLY === '1'
 const inputOnly = process.argv.includes('--input-only')
+const collaborationOnly = process.argv.includes('--collaboration-only')
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const results = []
-let child, endpoint, processExit, fixtureServer
+let child, endpoint, processExit, fixtureServer, isolatedFrameServer
 let controlToken
 let output = '', nextCommand = 1
 const clients = []
@@ -38,6 +39,13 @@ const recordFixture = (saved, value) => `<!doctype html><meta charset="utf-8"><t
 <form method="post" action="/record"><label for="delivery-note">Delivery note</label>
 <textarea id="delivery-note" name="notes">${value.replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</textarea>
 <button>Save delivery record</button></form>`
+
+const frameFixtures = {
+  '/frames': '<title>Embedded delivery editor</title><label>Outer code <input id="code" value="outer"></label><iframe id="editor" title="Delivery editor" src="/frame-shell"></iframe>',
+  '/frame-shell': '<title>Editor shell</title><iframe title="Details" src="/frame-editor"></iframe>',
+  '/frame-editor': '<title>Code editor</title><label>Frame code <input id="code"></label><button onclick="document.querySelector(\'p\').textContent=\'Frame code saved\'">Apply frame code</button><p role="status"></p>',
+  '/frame-replaced': '<title>Replaced editor</title><label>Frame code <input id="code" value="new"></label>'
+}
 
 async function until(fn, timeout = 5000) {
   const deadline = Date.now() + timeout
@@ -147,6 +155,13 @@ try {
   const modelRequests = []
   let releaseModel
   const holdFirstModelReply = new Promise(resolve => { releaseModel = resolve })
+  let isolatedFrameRequests = 0
+  isolatedFrameServer = http.createServer((_request, response) => {
+    isolatedFrameRequests++
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    response.end('<!doctype html><label>Separate origin field <input value="isolated-only"></label>')
+  })
+  await new Promise(resolve => isolatedFrameServer.listen(0, '127.0.0.1', resolve))
   fixtureServer = http.createServer(async (request, response) => {
     const url = new URL(request.url, 'http://localhost')
     if (url.pathname === '/v1/chat/completions' && request.method === 'POST') {
@@ -173,6 +188,12 @@ try {
       return
     }
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+    if (Object.hasOwn(frameFixtures, url.pathname)) {
+      const isolated = url.pathname === '/frames'
+        ? `<iframe title="Separate origin" src="http://127.0.0.1:${isolatedFrameServer.address().port}/"></iframe>` : ''
+      response.end(`<!doctype html><meta charset="utf-8">${frameFixtures[url.pathname]}${isolated}`)
+      return
+    }
     response.end(url.pathname === '/record' ? recordFixture(url.searchParams.has('saved'), savedNotes) : fixture(url.pathname))
   })
   await new Promise((resolve) => fixtureServer.listen(0, '127.0.0.1', resolve))
@@ -182,6 +203,7 @@ try {
   const initial = JSON.parse(await A.read('list_tabs'))
   const tabA = initial.find((tab) => tab.active)?.id ?? initial[0].id
   await A.read('navigate', { tabId: tabA, url: `${base}/a` })
+  if (!collaborationOnly) {
   await check('reads back the complete text field value through its snapshot reference', async () => {
     const snapshot = await A.read('snapshot', { tabId: tabA })
     const target = snapshot.match(/\[([^\]]+)\] <textarea#notes>/)?.[1]
@@ -247,34 +269,64 @@ try {
     assert.equal(JSON.parse(await A.read('read_value', { target: updatedTarget, tabId: tabA })).value, '原文 补充')
     assert.ok(await command('eval', `${base}/a`, 'Boolean(document.querySelector("[aria-label=\\"Rich append\\"] strong"))'))
   })
+  await check('discovers and writes an input inside nested same-origin frames without touching its outer duplicate', async () => {
+    const frames = await mcp('mcp:frame-editor')
+    const url = `${base}/frames`
+    const frameTab = JSON.parse(await frames.read('new_tab', { url })).tabId
+    try {
+      await until(() => command('eval', url, "document.querySelector('#editor').contentDocument?.querySelector('iframe')?.contentDocument?.title === 'Code editor'"))
+      await until(() => isolatedFrameRequests > 0)
+      const snapshot = await frames.read('snapshot')
+      const outer = snapshot.match(/\[([^\]]+)\] <input#code>[^\n]*label="Outer code"/)?.[1]
+      const target = snapshot.match(/\[([^\]]+)\] <input#code>[^\n]*label="Frame code"/)?.[1]
+      const apply = snapshot.match(/\[([^\]]+)\] <button> "Apply frame code"/)?.[1]
+      assert.ok(outer && target && apply && outer !== target, snapshot)
+      assert.match(snapshot, /title="Separate origin" \[frame contents unavailable\]/)
+      assert.doesNotMatch(snapshot, /Separate origin field|isolated-only/)
+      assert.equal(JSON.parse(await frames.read('type', { target, text: '已填写' })).filled, true)
+      assert.equal(JSON.parse(await frames.read('read_value', { target })).value, '已填写')
+      assert.equal(JSON.parse(await frames.read('read_value', { target: outer })).value, 'outer')
+      assert.equal(JSON.parse(await frames.read('click', { target: apply })).clicked, true)
+      assert.match(await frames.read('snapshot'), /Frame code saved/)
+
+      await command('eval', url, "document.querySelector('#editor').src = '/frame-replaced'; true")
+      await until(() => command('eval', url, "document.querySelector('#editor').contentDocument?.title === 'Replaced editor'"))
+      const stale = await frames.call('type', { target, text: 'should not change' })
+      assert.equal(stale.isError, true, text(stale))
+      assert.equal(await command('eval', url, "document.querySelector('#editor').contentDocument.querySelector('#code').value"), 'new')
+    } finally {
+      await panel(`window.cobrowse.tabAction({type:'closeTab',tabId:${frameTab}})`)
+    }
+  })
   await check('verifies a saved form by reopening the record and reading the stored value', async () => {
-    const recordTab = JSON.parse(await A.read('new_tab', { url: `${base}/record` })).tabId
+    const record = await mcp('mcp:form-record')
+    const recordTab = JSON.parse(await record.read('new_tab', { url: `${base}/record` })).tabId
     let stage = 'locate the field and save button'
     try {
-      const snapshot = await A.read('snapshot', { tabId: recordTab })
+      const snapshot = await record.read('snapshot', { tabId: recordTab })
       const field = snapshot.match(/\[([^\]]+)\] <textarea[^\n]*label="Delivery note"/)?.[1]
       const save = snapshot.match(/\[([^\]]+)\] <button> "Save delivery record"/)?.[1]
       assert.ok(field && save, snapshot)
       const value = '  收货备注\n请放前台  '
       stage = 'fill and read the unsaved field'
-      await A.read('type', { target: field, text: value, tabId: recordTab })
-      assert.equal(JSON.parse(await A.read('read_value', { target: field, tabId: recordTab })).value, value)
+      await record.read('type', { target: field, text: value, tabId: recordTab })
+      assert.equal(JSON.parse(await record.read('read_value', { target: field, tabId: recordTab })).value, value)
       stage = 'click Save'
-      await A.read('click', { target: save, tabId: recordTab })
+      await record.read('click', { target: save, tabId: recordTab })
       stage = 'wait for the save confirmation'
-      const confirmation = JSON.parse(await A.read('wait', { text: 'Delivery record saved', timeout: 5000, tabId: recordTab }))
+      const confirmation = JSON.parse(await record.read('wait', { text: 'Delivery record saved', timeout: 5000, tabId: recordTab }))
       assert.equal(confirmation.found, true)
       stage = 'reopen and read the saved record'
-      await A.read('navigate', { url: `${base}/record`, tabId: recordTab })
-      const reopened = await A.read('snapshot', { tabId: recordTab })
+      await record.read('navigate', { url: `${base}/record`, tabId: recordTab })
+      const reopened = await record.read('snapshot', { tabId: recordTab })
       const reopenedField = reopened.match(/\[([^\]]+)\] <textarea[^\n]*label="Delivery note"/)?.[1]
       assert.ok(reopenedField, reopened)
-      assert.equal(JSON.parse(await A.read('read_value', { target: reopenedField, tabId: recordTab })).value, value)
+      assert.equal(JSON.parse(await record.read('read_value', { target: reopenedField, tabId: recordTab })).value, value)
     } catch (error) {
       throw new Error(`${stage}: ${error.message}`, { cause: error })
+    } finally {
+      await panel(`window.cobrowse.tabAction({type:'closeTab',tabId:${recordTab}})`)
     }
-    await A.read('close_tab', { tabId: recordTab })
-    await A.read('snapshot', { tabId: tabA })
   })
   await check('pauses and resumes one queued task from the AI panel', async () => {
     const provider = await panel(`window.cobrowse.agentProviderSave({ name: 'Fixture model', baseUrl: ${JSON.stringify(`${base}/v1`)}, model: 'fixture', protocol: 'openai-chat' })`)
@@ -345,6 +397,7 @@ try {
     await until(() => panel(clickTask))
     await until(() => modelRequests.some(prompt => prompt.includes('Wait on the background page') && prompt.includes('先重新观察')))
   })
+  }
   if (!inputOnly) {
   let tabB
   if (!scrollOnly) {
@@ -480,6 +533,7 @@ try {
 } finally {
   await stopApp()
   if (fixtureServer) { fixtureServer.closeAllConnections(); await new Promise((resolve) => fixtureServer.close(resolve)) }
+  if (isolatedFrameServer) { isolatedFrameServer.closeAllConnections(); await new Promise(resolve => isolatedFrameServer.close(resolve)) }
   const failures = results.filter((result) => !result.ok)
   const report = { passed: results.length - failures.length, failed: failures.length, results,
     ...(failures.length ? { dataDir, electronOutput: output.slice(-7000) } : {}) }

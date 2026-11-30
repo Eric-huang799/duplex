@@ -2,7 +2,7 @@
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
-import { chromium, type Browser, type Page, type Locator } from 'playwright-core'
+import { chromium, type Browser, type FrameLocator, type Page, type Locator } from 'playwright-core'
 import type { Tab } from './tabs'
 import * as cdp from './cdp'
 import * as scripts from './page-scripts'
@@ -163,7 +163,7 @@ export async function locatorForTarget(
     if (!scope) throw new Error('内部错误：解析 snapshot ref 需要标签与调用者信息')
     const registry = scope.registry ?? refRegistry
     const claim = registry.claim(scope.tabId, scope.actorId, target)
-    const markValidatedRef = async (): Promise<boolean> => {
+    const markValidatedRef = async (): Promise<string[] | null> => {
       const probe = (await page.evaluate(scripts.buildRefProbeScript(claim.baseRef))) as RefProbeResult | null
       if (!probe || probe.error || !probe.fingerprint) {
         if (probe?.error === 'detached') {
@@ -176,12 +176,29 @@ export async function locatorForTarget(
       registry.validate(claim, probe.documentToken ?? '', probe.fingerprint)
       return page.evaluate((ref: string) => {
         const state = (window as unknown as {
-          __cobrowse?: { refMap?: Map<string, Element> }
+          __cobrowse?: { refMap?: Map<string, Element>; frameIds?: WeakMap<Element, string>; nextFrameId?: number }
         }).__cobrowse
         const el = state?.refMap?.get(ref)
-        if (!el) return false
+        if (!state || !el?.isConnected) return null
+        const framePath: string[] = []
+        let owner = el.ownerDocument
+        while (owner !== document) {
+          const view = owner.defaultView
+          const host = view?.frameElement as HTMLIFrameElement | null
+          if (!host?.isConnected || host.contentDocument !== owner || view?.origin !== window.origin) return null
+          const ids = state.frameIds ??= new WeakMap()
+          let id = ids.get(host)
+          if (!id) {
+            state.nextFrameId = (state.nextFrameId ?? 0) + 1
+            id = `${ref}-${state.nextFrameId}`
+            ids.set(host, id)
+          }
+          host.setAttribute('data-duplex-frame-ref', id)
+          framePath.unshift(id)
+          owner = host.ownerDocument
+        }
         el.setAttribute('data-duplex-ref', ref)
-        return true
+        return framePath
       }, claim.baseRef)
     }
     // Electron's in-process snapshot can observe the new document before CDP's
@@ -195,7 +212,9 @@ export async function locatorForTarget(
     if (!marked) {
       throw new Error(`ref "${claim.baseRef}" 在定位前消失，请重新 snapshot。`)
     }
-    return page.locator(`[data-duplex-ref="${claim.baseRef}"]`)
+    let context: Page | FrameLocator = page
+    for (const id of marked) context = context.frameLocator(`iframe[data-duplex-frame-ref="${id}"]`)
+    return context.locator(`[data-duplex-ref="${claim.baseRef}"]`)
   }
   const parts = target.split(/\s+>>>\s+/)
   if (parts.length === 1) return page.locator(target).first()
@@ -489,7 +508,7 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
           length: value.length,
           ...(end < value.length ? { nextOffset: end } : {})
         }
-      }, { offset, limit }, { timeout: 200 })
+      }, { offset, limit }, { timeout: 1000 })
       checkCancelled()
       return result
     }

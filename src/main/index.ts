@@ -1647,7 +1647,7 @@ async function start(): Promise<void> {
         const usable = requested != null && tabs?.getTab(requested) ? requested : undefined
         tabId = collaboration.resolveTab(caller, usable, tabs?.activeId ?? null)
         if (!tabs?.getTab(tabId)) {
-          throw new Error('当前没有可用的标签页：请先用 new_tab 打开一个页面，再重试。')
+          throw new Error(`任务绑定的标签页 ${tabId} 已关闭或不可用。请明确选择其他标签页，或用 new_tab 打开新页面。`)
         }
         // 人机验证页上 AI 必须停手：不猜、不试、不绕，交给用户。
         // 用**实时判定**而不是启动时打的标记：用户手动通过验证后（页面跳走），

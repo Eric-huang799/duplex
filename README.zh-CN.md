@@ -220,7 +220,7 @@ node C:\path\to\Duplex\dist-bridge\index.cjs
 |---|---|
 | `list_tabs` / `new_tab` / `close_tab` / `switch_tab` | 标签管理——人与 AI 共用同一批标签 |
 | `navigate` / `search` / `history` | 打开网址（非 URL 自动转为搜索）、搜索（默认百度，可选 Bing / Google）、后退 / 前进 / 刷新 |
-| `snapshot` | 页面文本化——紧凑 DOM 大纲，可交互元素带 `[eN]` ref |
+| `snapshot` | 返回带 `[eN]` 元素编号的 DOM 大纲，包含同源 iframe 内的控件 |
 | `get_html` / `query` | 原始 HTML，或按 CSS 选择器查询元素详情 |
 | `read_value` | 读取输入框、文本域的当前值或编辑区的显示文本。较长内容可按 `nextOffset` 分段读取。 |
 | `screenshot` | 可视区域 PNG 截图（供多模态模型） |

@@ -29,11 +29,12 @@ function fingerprintHelperSource(): string {
   try { rect = el.getBoundingClientRect() || rect; } catch (e) {}
   const left = rect.left != null ? rect.left : (rect.x || 0);
   const top = rect.top != null ? rect.top : (rect.y || 0);
+  const view = el.ownerDocument?.defaultView;
   return {
     tag: String(el.tagName || '').toLowerCase(),
     text: normalize(el.textContent),
-    x: Math.round(left + (window.scrollX || 0)),
-    y: Math.round(top + (window.scrollY || 0)),
+    x: Math.round(left + (view?.scrollX || 0)),
+    y: Math.round(top + (view?.scrollY || 0)),
     w: Math.round(rect.width || 0),
     h: Math.round(rect.height || 0),
     href: readAttr('href').slice(0, 160),
@@ -70,7 +71,7 @@ export function buildSnapshotScript(actorTag?: string): string {
     try {
       const r = el.getBoundingClientRect();
       if (r.width < 1 || r.height < 1) return false;
-      const cs = getComputedStyle(el);
+      const cs = el.ownerDocument.defaultView.getComputedStyle(el);
       return cs.visibility !== 'hidden' && cs.display !== 'none' && cs.opacity !== '0';
     } catch (e) { return false; }
   };
@@ -106,6 +107,8 @@ export function buildSnapshotScript(actorTag?: string): string {
 
     const role = el.getAttribute('role');
     const ariaLabel = el.getAttribute('aria-label');
+    const frameDocument = tag === 'IFRAME' ? el.contentDocument : null;
+    const frameBody = frameDocument && frameDocument.defaultView?.origin === window.origin ? frameDocument.body : null;
     const editable = el.isContentEditable && !el.parentElement?.isContentEditable;
     const interactive = INTERACTIVE.has(tag) || !!role || editable;
     const hasId = !!el.id;
@@ -140,6 +143,8 @@ export function buildSnapshotScript(actorTag?: string): string {
         if (href) line += ' href="' + clean(href, 120) + '"';
       } else if (tag === 'IFRAME') {
         line += ' src="' + clean(el.getAttribute('src'), 120) + '"';
+        if (el.title) line += ' title=' + JSON.stringify(clean(el.title, 100));
+        if (!frameBody) line += ' [frame contents unavailable]';
       }
       if (editable) line += ' contenteditable';
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || editable) {
@@ -165,6 +170,7 @@ export function buildSnapshotScript(actorTag?: string): string {
       if (truncated) break;
       walk(c, emitted ? depth + 1 : depth);
     }
+    if (!truncated && frameBody) walk(frameBody, depth + 1);
     // open shadow roots
     if (!truncated && el.shadowRoot) {
       for (const c of Array.from(el.shadowRoot.children)) {
@@ -222,6 +228,13 @@ export function buildRefProbeScript(baseRef: string): string {
   const el = (state && state.refMap && state.refMap.get(ref)) || null;
   if (!el) return { error: 'not-found' };
   if (!el.isConnected) return { error: 'detached' };
+  let owner = el.ownerDocument;
+  while (owner !== document) {
+    const view = owner.defaultView;
+    const host = view?.frameElement;
+    if (!host?.isConnected || host.contentDocument !== owner || view.origin !== window.origin) return { error: 'detached' };
+    owner = host.ownerDocument;
+  }
   const documentToken = document.documentElement.getAttribute
     ? document.documentElement.getAttribute('data-page-token') || 'unmarked'
     : 'unmarked';

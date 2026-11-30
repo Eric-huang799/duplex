@@ -65,7 +65,7 @@ export const toolDefs: ToolDef[] = [
   {
     name: 'snapshot',
     description:
-      'Text snapshot of the page: compact DOM outline with [eN] refs for actionable/labeled elements. Use the refs with click/type. In multi-agent sessions refs are namespaced as [a<actor>:eN] — pass them back exactly as shown. Refs are invalidated when their element changes; snapshot again after page changes. This is the primary way to "see" the page.',
+      'Text snapshot: compact DOM outline with [eN] refs for actionable/labeled elements, including controls nested in same-origin iframes. Use refs with click/type/read_value. In multi-agent sessions pass namespaced refs [a<actor>:eN] back exactly as shown. Take a fresh snapshot after the page or frame changes.',
     input: { tabId: z.number().optional() }
   },
   {

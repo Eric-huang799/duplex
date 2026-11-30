@@ -21,6 +21,9 @@ function fixture() {
     location: { href: 'https://example.test' }, innerWidth: 1000, innerHeight: 500, scrollY: 0,
     getComputedStyle: () => ({ visibility: 'visible', display: 'block', opacity: '1' })
   }
+  Object.assign(ctx.document, { defaultView: ctx.window })
+  Object.assign(ctx.window, { getComputedStyle: ctx.getComputedStyle })
+  for (const el of [button, body]) Object.assign(el, { ownerDocument: ctx.document })
   return { ctx, button }
 }
 
