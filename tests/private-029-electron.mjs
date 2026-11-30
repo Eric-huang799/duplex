@@ -39,6 +39,7 @@ async function handleMessage(message) {
       if (command === 'quit') { setImmediate(() => app.quit()); return true }
       const contents = findPage(url)
       if (command === 'eval') return contents.executeJavaScript(script)
+      else if (command === 'insert-text') { await contents.insertText(script); return true }
       else if (command === 'start-wheel') {
         await wheel(contents)
         const timer = setInterval(() => { try { wheel(contents) } catch {} }, 80)

@@ -31,6 +31,7 @@ const fixture = (pathname) => `<!doctype html><meta charset="utf-8"><title>Priva
 <fieldset><legend>Billing</legend><label>Delivery code <input></label></fieldset>
 <div role="textbox" aria-label="Rich notes" contenteditable="true" style="min-height:30px"></div>
 <div role="textbox" aria-label="Rich append" contenteditable="true" style="min-height:30px"><strong>原文</strong></div>
+<div id="notes-editor" contenteditable="true"><div contenteditable="false"><textarea id="nested-manual"></textarea></div></div>
 <input id="limited" oninput="this.value=this.value.slice(0,3)" onkeydown="if(event.key==='Enter') this.dataset.submitted='yes'"><input id="secret" type="password" value="fixture-only">
 <script>window.trustedWheels=0;window.addEventListener('wheel',e=>{if(e.isTrusted)window.trustedWheels++},{passive:true});</script>`
 
@@ -279,7 +280,9 @@ new MutationObserver(records => {
     const target = snapshot.match(/\[([^\]]+)\] <textarea#notes>/)?.[1]
     assert.ok(target, snapshot)
     const content = `  第一行\n${'第二行 '.repeat(20)}  `
-    const written = JSON.parse(await A.read('type', { target, text: content, tabId: tabA }))
+    // Append uses the browser insertion path, which splits multiline input
+    // into multiple trusted input events on Chromium.
+    const written = JSON.parse(await A.read('type', { target, text: content, clear: false, tabId: tabA }))
     assert.equal(written.filled, true)
     assert.equal(await command('eval', `${base}/a`, 'document.querySelector("#notes").value'), content)
     const read = JSON.parse(await A.read('read_value', { target, tabId: tabA }))
@@ -288,10 +291,42 @@ new MutationObserver(records => {
     assert.equal(first.nextOffset, 20)
     const rest = JSON.parse(await A.read('read_value', { target, tabId: tabA, offset: first.nextOffset }))
     assert.equal(first.value + rest.value, content)
+    const page = (await panel('window.cobrowse.collaborationGet()')).tabs.find(tab => tab.tabId === tabA)
+    assert.equal(page?.paused ?? false, false)
   })
+  for (const humanInput of [
+    { label: 'matching only part of the AI text', field: '#ai-input', marked: '#ai-input', text: '人工接手' },
+    { label: 'matching all the AI text in another field', field: '#notes', marked: '#ai-input', text: '第一行\n人工接手' },
+    { label: 'in a nested field within the marked editor', field: '#nested-manual', marked: '#notes-editor', text: '第一行\n人工接手' }
+  ]) {
+    await check(`trusted input ${humanInput.label} still pauses the task`, async () => {
+      const url = `${base}/a`
+      const field = JSON.stringify(humanInput.field)
+      const marked = JSON.stringify(humanInput.marked)
+      const paused = async () => (await panel('window.cobrowse.collaborationGet()')).tabs.find(tab => tab.tabId === tabA)?.paused ?? false
+      assert.equal(await paused(), false)
+      await command('eval', url, `(() => {
+        const input = document.querySelector(${field});
+        input.value = ''; input.focus();
+        document.querySelector(${marked}).setAttribute('data-duplex-ai-edit', 'fixture');
+        document.documentElement.setAttribute('data-duplex-ai-input', JSON.stringify({kind:'type',editTarget:'fixture',text:'第一行\\n人工接手'}));
+        return true;
+      })()`)
+      try {
+        await command('insert-text', url, humanInput.text)
+        assert.equal(await command('eval', url, `document.querySelector(${field}).value`), humanInput.text)
+        await until(paused)
+      } finally {
+        await command('eval', url, `document.documentElement.removeAttribute('data-duplex-ai-input');
+          document.querySelector(${marked}).removeAttribute('data-duplex-ai-edit'); true`)
+        assert.equal((await panel(`window.cobrowse.collaborationResume(${tabA})`)).ok, true)
+      }
+    })
+  }
   await check('does not report success or submit when the field rejects part of the input', async () => {
     const result = await A.call('type', { target: '#limited', text: 'abcdef', submit: true, tabId: tabA })
     assert.equal(result.isError, true, text(result))
+    assert.match(text(result), /输入后字段值与请求不一致/)
     assert.equal(await command('eval', `${base}/a`, 'document.querySelector("#limited").value'), 'abc')
     assert.equal(await command('eval', `${base}/a`, 'document.querySelector("#limited").hasAttribute("data-submitted")'), false)
   })

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
-import { chromium, type Browser, type Frame, type FrameLocator, type Page, type Locator } from 'playwright-core'
+import { chromium, type Browser, type ElementHandle, type Frame, type FrameLocator, type Page, type Locator } from 'playwright-core'
 import type { Tab } from './tabs'
 import * as cdp from './cdp'
 import * as scripts from './page-scripts'
@@ -286,7 +286,7 @@ async function humanScrolling(page: Page): Promise<boolean> {
   return page.evaluate(() => Number(document.documentElement.getAttribute('data-duplex-human-scroll-until')) > Date.now())
 }
 
-type InputMarker = { kind: string; target?: string; x?: number; y?: number; key?: string; keys?: string[]; text?: string }
+type InputMarker = { kind: string; target?: string; x?: number; y?: number; key?: string; keys?: string[]; text?: string; editTarget?: string }
 
 export function chordEventKeys(chord: string): string[] {
   const aliases: Record<string, string> = { Ctrl: 'Control', ControlOrMeta: process.platform === 'darwin' ? 'Meta' : 'Control', Cmd: 'Meta', Command: 'Meta', Space: ' ', Esc: 'Escape' }
@@ -299,37 +299,63 @@ export function chordEventKeys(chord: string): string[] {
 /** Only the dispatch phase is marked; automatic waiting stays observable to humans. */
 async function withAiInput<T>(page: Page, marker: InputMarker, action: () => Promise<T>, target?: Locator): Promise<T> {
   checkCancelled()
-  let marked = page.frames()
-  if (target) {
-    const element = await target.elementHandle({ timeout: 1000 })
-    try {
-      const frame = await element.ownerFrame()
-      if (!frame) throw new Error('输入目标所在的文档已关闭，请重新 snapshot')
-      marked = [frame]
-    } finally { await element.dispose().catch(() => undefined) }
-  }
-  for (const frame of marked) {
-    let value = marker
-    if (frame.parentFrame() && marker.x != null && marker.y != null) {
-      const host = await frame.frameElement()
-      const box = await host.boundingBox()
-      const border = await host.evaluate(el => ({ x: (el as Element).clientLeft, y: (el as Element).clientTop }))
-      if (box) value = { ...marker, x: marker.x - box.x - border.x, y: marker.y - box.y - border.y }
-      await host.dispose()
+  const marked: Frame[] = []
+  let editor: ElementHandle | undefined
+  try {
+    let frames = page.frames()
+    if (target) {
+      const element = await target.elementHandle({ timeout: 1000 })
+      try {
+        const frame = await element.ownerFrame()
+        if (!frame) throw new Error('输入目标所在的文档已关闭，请重新 snapshot')
+        frames = [frame]
+        if (marker.kind === 'type' || marker.kind === 'process-type') {
+          const id = randomUUID()
+          editor = await element.evaluateHandle((el, id) => {
+            let host = el
+            if (el instanceof HTMLElement && el.isContentEditable &&
+                !(el instanceof HTMLInputElement) && !(el instanceof HTMLTextAreaElement)) {
+              // Input events for an editable descendant are dispatched at its editing host.
+              while (host.parentElement?.isContentEditable) host = host.parentElement
+            }
+            host.setAttribute('data-duplex-ai-edit', id)
+            return host
+          }, id)
+          marker = { ...marker, editTarget: id }
+        }
+      } finally { await element.dispose().catch(() => undefined) }
     }
-    await frame.evaluate(value => {
-    const win = window as any
-    win.__duplexAiInputDepth = (win.__duplexAiInputDepth || 0) + 1
-    document.documentElement.setAttribute('data-duplex-ai-input', JSON.stringify(value))
-    }, value).catch(() => undefined)
-  }
-  try { checkCancelled(); return await action() }
-  finally {
+    for (const frame of frames) {
+      let value = marker
+      if (frame.parentFrame() && marker.x != null && marker.y != null) {
+        const host = await frame.frameElement()
+        try {
+          const box = await host.boundingBox()
+          const border = await host.evaluate(el => ({ x: (el as Element).clientLeft, y: (el as Element).clientTop }))
+          if (box) value = { ...marker, x: marker.x - box.x - border.x, y: marker.y - box.y - border.y }
+        } finally { await host.dispose() }
+      }
+      await frame.evaluate(value => {
+        const win = window as any
+        win.__duplexAiInputDepth = (win.__duplexAiInputDepth || 0) + 1
+        document.documentElement.setAttribute('data-duplex-ai-input', JSON.stringify(value))
+      }, value).catch(() => undefined)
+      marked.push(frame)
+    }
+    checkCancelled()
+    return await action()
+  } finally {
     for (const frame of marked) await frame.evaluate(() => {
       const win = window as any
       win.__duplexAiInputDepth = Math.max(0, (win.__duplexAiInputDepth || 1) - 1)
       if (!win.__duplexAiInputDepth) document.documentElement.removeAttribute('data-duplex-ai-input')
     }).catch(() => undefined)
+    if (editor) {
+      await editor.evaluate((el, id) => {
+        if (el instanceof Element && el.getAttribute('data-duplex-ai-edit') === id) el.removeAttribute('data-duplex-ai-edit')
+      }, marker.editTarget).catch(() => undefined)
+      await editor.dispose().catch(() => undefined)
+    }
   }
 }
 

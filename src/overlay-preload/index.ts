@@ -799,11 +799,12 @@ function installHumanActivity(): void {
   }
   window.addEventListener('wheel', scrolling, { capture: true, passive: true })
   window.addEventListener('touchmove', scrolling, { capture: true, passive: true })
+  let multilineInput: { marker: string; target: EventTarget; remaining: string } | undefined
   const aiEvent = (event: Event): boolean => {
     const raw = document.documentElement.getAttribute('data-duplex-ai-input')
     if (!raw) return false
     try {
-        const marker = JSON.parse(raw) as { kind: string; target?: string; x?: number; y?: number; key?: string; keys?: string[]; text?: string }
+        const marker = JSON.parse(raw) as { kind: string; target?: string; x?: number; y?: number; key?: string; keys?: string[]; text?: string; editTarget?: string }
       if (event instanceof PointerEvent && ['pointer', 'drag'].includes(marker.kind)) {
         if (marker.target) return event.composedPath().some(node => node instanceof Element && node.getAttribute('data-duplex-ai-target') === marker.target)
         return marker.x != null && marker.y != null && Math.abs(event.clientX - marker.x) < 4 && Math.abs(event.clientY - marker.y) < 4
@@ -814,8 +815,33 @@ function installHumanActivity(): void {
           || (keys.includes('Enter') && ['insertLineBreak', 'insertParagraph'].includes(event.inputType))
           || (keys.includes('Backspace') && event.inputType === 'deleteContentBackward')
           || (keys.includes('Delete') && event.inputType === 'deleteContentForward')
-      if (event instanceof InputEvent && marker.kind === 'type') return event.data === marker.text
-      if (event instanceof InputEvent && marker.kind === 'process-type') return Boolean(event.data && marker.text?.includes(event.data))
+      if (event instanceof InputEvent && (marker.kind === 'type' || marker.kind === 'process-type')) {
+        const target = event.composedPath()[0]
+        if (!marker.editTarget || !(target instanceof Element) ||
+            target.getAttribute('data-duplex-ai-edit') !== marker.editTarget) return false
+        if (marker.kind === 'process-type') return Boolean(event.data && marker.text?.includes(event.data))
+        if (event.type === 'beforeinput') {
+          const text = marker.text?.replace(/\r\n?/g, '\n')
+          if (text?.includes('\n') && event.inputType === 'insertText' && event.data?.replace(/\r\n?/g, '\n') === text) {
+            // Chromium may follow one beforeinput with several input events,
+            // using a null data value for each inserted line break.
+            multilineInput = { marker: raw, target, remaining: text }
+          }
+          return false
+        }
+        const pending = multilineInput
+        if (pending && pending.marker === raw && pending.target === target &&
+            ['insertText', 'insertLineBreak', 'insertParagraph'].includes(event.inputType)) {
+          const chunk = event.data?.replace(/\r\n?/g, '\n') ?? '\n'
+          if (chunk && pending.remaining.startsWith(chunk)) {
+            pending.remaining = pending.remaining.slice(chunk.length)
+            if (!pending.remaining) multilineInput = undefined
+            return true
+          }
+        }
+        multilineInput = undefined
+        return event.data === marker.text
+      }
     } catch {}
     return false
   }
@@ -839,6 +865,11 @@ function installHumanActivity(): void {
     window.addEventListener('pointercancel', event => touches.delete(event.pointerId), true)
   window.addEventListener('keydown', event => {
     if (event.isTrusted && !isOverlay(event) && !aiEvent(event)) report('key')
+  }, true)
+  window.addEventListener('beforeinput', event => {
+    if (!event.isTrusted) return
+    multilineInput = undefined
+    if (!isOverlay(event)) aiEvent(event)
   }, true)
   window.addEventListener('input', event => {
     if (event.isTrusted && !isOverlay(event) && !aiEvent(event)) report('input')
