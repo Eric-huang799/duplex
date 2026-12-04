@@ -714,13 +714,22 @@
     "允许执行",
     "Allow"
   ],
+  "permission.kindBrowser": ["网页", "Browser"],
+  "permission.requestBrowser": ["Codex 请求操作浏览器", "Codex requests a browser action"],
+  "permission.browserTarget": ["标签页 {n} · {origin}", "Tab {n} · {origin}"],
+  "permission.browserDestination": ["目标站点：{origin}", "Destination: {origin}"],
+  "permission.browserSingleCall": ["仅允许这一次工具调用", "Allow this tool call only"],
+  "permission.browserAllowOnce": ["仅允许这次", "Allow once"],
+  "permission.browserRoundRead": ["本轮允许只读", "Allow reads this turn"],
+  "permission.browserRoundReadScope": ["仅限这轮 Codex 的标签列表、页面结构和元素查询", "For tab lists, page structure and element queries during this Codex turn only"],
+  "permission.browserDenied": ["本次浏览器操作未获用户授权，未执行。", "The user did not approve this browser action. It was not executed."],
   "app.stopAll": [
     "AI 操作已全部切断",
     "All AI actions stopped"
   ],
   "app.stopDetail": [
-    "中断 {n} 个操作、终止 {killed} 个外部进程、丢弃 {dropped} 条排队消息",
-    "Interrupted {n} operation(s), terminated {killed} external process(es), dropped {dropped} queued message(s)"
+    "保留 {tasks} 项任务、终止 {killed} 个外部进程、取消 {dropped} 条外部待发消息",
+    "Held {tasks} task(s), terminated {killed} external process(es), canceled {dropped} outgoing external message(s)"
   ],
   "app.downloadDone": [
     "下载完成：{name}",
@@ -787,9 +796,78 @@
     "AI emergency-stopped"
   ],
   "app.resumeAi": [
-    "恢复 AI",
-    "Resume AI"
+    "继续任务",
+    "Continue tasks"
   ],
+  "app.taskRevisionWaiting": ["部分任务等待确认要求", "Some tasks are awaiting clarification"],
+  "app.noSystemStopKey": ["系统急停快捷键不可用。请在急停键设置中更换组合键。", "No system-wide stop shortcut is active. Choose a different combination in stop key settings."],
+  "panel.reviseStoppedTask": ["沟通任务要求", "Discuss task requirements"],
+  "panel.enterTaskChanges": ["输入新的要求或限制…", "Enter new requirements or restrictions…"],
+  "panel.stoppedAtTool": ["停在 {tool}", "Stopped at {tool}"],
+  "panel.stoppedDuringPlanning": ["停在规划阶段", "Stopped while planning"],
+  "panel.stoppedResultUnverified": ["操作已发出，结果待核对", "Operation sent, result unverified"],
+  "panel.taskNeedsDetail": ["等待澄清任务要求", "Waiting to clarify requirements"],
+  "panel.taskReport": ["动作核对报告", "Task evidence report"],
+  "providers.imageInput": ["此模型支持图片输入，允许按需发送网页截图", "This model supports image input. Allow screenshots on demand."],
+  "providers.test": ["测试连接", "Test connection"],
+  "providers.testing": ["正在测试…", "Testing…"],
+  "providers.test.ok": ["模型已返回文字。", "The model returned text."],
+  "providers.test.auth": ["凭据不可用或无权访问此模型。", "Credentials are unavailable or lack access to this model."],
+  "providers.test.model": ["找不到所选模型，请检查模型名称。", "Model unavailable. Check the selected model name."],
+  "providers.test.endpoint": ["接口不可用，请检查 API 地址和协议。", "Endpoint unavailable. Check the API URL and protocol."],
+  "providers.test.network": ["无法连接模型服务，请检查网络或代理。", "Could not connect to the model service. Check your network or proxy."],
+  "providers.test.timeout": ["模型服务响应超时。", "The model service timed out."],
+  "providers.test.rate-limit": ["模型服务限流，请稍后重试。", "The model service is rate-limiting requests. Try again later."],
+  "providers.test.response": ["没有收到有效的模型回复，请检查服务状态和协议。", "No valid model reply. Check the service status and protocol."],
+  "providers.images.off": ["截图输入未启用。", "Screenshot input is disabled."],
+  "providers.images.configured": ["截图输入已启用，仍需用实际图片验证。", "Screenshot input is enabled and still needs an image test."],
+  "providers.images.unsupported-protocol": ["Duplex 的截图输入目前使用 Responses 协议。", "Duplex currently sends screenshots through the Responses protocol."],
+  "settings.page.browser": ["浏览器与搜索", "Browser and search"],
+  "settings.page.appearance": ["外观与语言", "Appearance and language"],
+  "settings.page.downloads": ["下载", "Downloads"],
+  "settings.page.privacy": ["隐私与权限", "Privacy and permissions"],
+  "settings.page.ai": ["AI 与模型", "AI and models"],
+  "settings.page.search": ["搜索设置", "Search settings"],
+  "settings.page.results": ["搜索结果", "Search results"],
+  "settings.page.quick": ["常用设置", "Common settings"],
+  "settings.page.searchEngine": ["默认搜索引擎", "Default search engine"],
+  "settings.page.import": ["导入书签", "Import bookmarks"],
+  "settings.page.systemSettings": ["打开系统设置", "Open system settings"],
+  "settings.page.chooseFile": ["选择文件", "Choose file"],
+  "settings.page.imported": ["已导入 {n} 个书签", "Imported {n} bookmarks"],
+  "settings.page.theme": ["界面主题", "Theme"],
+  "settings.background.label": ["新标签页背景", "New tab background"],
+  "settings.background.default": ["内置壁纸", "Built-in wallpaper"],
+  "settings.background.none": ["无壁纸", "No wallpaper"],
+  "settings.background.custom": ["自定义图片", "Custom image"],
+  "settings.background.choose": ["选择本地图片", "Choose local image"],
+  "settings.background.invalid": ["无法读取这张图。请选择不超过 24 MB、6400 万像素的 JPG 或 PNG。", "Couldn't read this image. Choose a JPG or PNG up to 24 MB and 64 megapixels."],
+  "settings.page.language": ["界面语言", "Display language"],
+  "settings.page.system": ["跟随系统", "Use system setting"],
+  "settings.page.light": ["浅色", "Light"],
+  "settings.page.dark": ["深色", "Dark"],
+  "settings.page.downloadConfirm": ["下载前确认", "Confirm before downloading"],
+  "settings.page.permissions": ["网站权限", "Site permissions"],
+  "panel.reportState.proposed": ["待确认完成", "Completion proposed"],
+  "panel.reportState.confirmed": ["用户已确认完成", "Completion confirmed"],
+  "panel.reportState.stopped": ["执行已停止", "Execution stopped"],
+  "panel.reportState.incomplete": ["执行未完成", "Execution incomplete"],
+  "panel.reportState.failed": ["执行失败", "Execution failed"],
+  "panel.reportObservations": ["读取页面 {n} 次", "Page observations: {n}"],
+  "panel.reportTabs": ["涉及标签页 {tabs}", "Tabs involved: {tabs}"],
+  "panel.reportOmitted": ["此前还有 {n} 条动作记录", "Earlier actions omitted: {n}"],
+  "panel.reportUnverifiedCount": ["{n} 项待核对", "{n} checks need review"],
+  "panel.reportCheck.field-verified": ["字段读回一致", "Field value verified"],
+  "panel.reportCheck.value-mismatch": ["读回值不一致", "Field value mismatch"],
+  "panel.reportCheck.submission-unverified": ["已发出提交，保存结果待核对", "Submission sent, saved result unverified"],
+  "panel.reportCheck.unverified": ["已请求执行，效果待核对", "Action requested, effect unverified"],
+  "panel.reportCheck.error": ["工具报错，页面效果待核对", "Tool error, page effect unverified"],
+  "panel.confirmTaskDone": ["确认任务完成", "Confirm task completion"],
+  "panel.pendingSubmission": ["请在原记录中核对提交结果。核对后，才能继续在这个会话中操作。", "Check the submission result on the original record before making further changes in this conversation."],
+  "panel.verifySubmission": ["已核对提交结果", "I verified the submission result"],
+  "panel.submissionReviewed": ["用户已核对提交结果", "Submission result reviewed by the user"],
+  "panel.submissionReviewFailed": ["未能确认当前这条待核对提交。请查看最新任务报告。", "Could not confirm this pending submission. Check the latest task report."],
+  "panel.confirmTaskFailed": ["无法确认这份任务报告", "Unable to confirm this task report"],
   "app.viewPending": [
     "查看待确认操作",
     "View pending confirmations"
@@ -1147,6 +1225,11 @@
   "panel.handoffUncertain": ["待核对", "Check after resuming"],
   "panel.handoffOpenTab": ["打开任务标签页", "Open task tab"],
   "panel.handoffReturn": ["交回给 AI", "Return to AI"],
+  "panel.handoffPageChanged": ["任务页面已变化。请回到原记录，再交回给 AI。", "The task page changed. Return to the original record before handing it back."],
+  "panel.handoffPageClosed": ["原任务标签页已关闭。请核对进度后发起新任务。", "The original tab was closed. Check the task's progress before starting another task."],
+  "panel.taskTab": ["标签页 {n}", "Tab {n}"],
+  "panel.taskLastTool": ["最近操作 {tool}", "Last operation {tool}"],
+  "panel.taskSubmissionUnverified": ["提交结果待核实，本轮只做核对。", "Submission outcome unknown. This run can only verify it."],
   "panel.emergencyStopTitle": [
     "紧急停止：终止从面板发起的任务进程",
     "Emergency stop: terminate task processes started from the panel"
@@ -1179,6 +1262,7 @@
     "启动中…",
     "Starting…"
   ],
+  "panel.externalRunning": ["外部任务运行中", "External task running"],
   "panel.sendModify": [
     "发送修改",
     "Send changes"
@@ -1551,6 +1635,26 @@
     "模型",
     "Model"
   ],
+  "ext.browserPermission": ["网页权限", "Browser permissions"],
+  "ext.sharedBrowserPermission": ["外部 MCP 网页权限", "External MCP permissions"],
+  "panel.workspace": ["工作区", "Workspace"],
+  "ext.permissionSharedScope": ["适用于 OpenCode、自定义工具及未单独识别的 MCP 连接。", "Applies to OpenCode, custom tools and MCP connections without a separate identity."],
+  "ext.permissionManagedScope": ["适用于此工具经 Duplex 连接的网页操作。独立桥接按外部 MCP 的权限模式执行。", "Applies to this tool's browser calls identified by Duplex. Standalone bridges use the shared external MCP mode."],
+  "panel.transcriptEmpty": ["当前对话没有可导出的消息。", "This conversation has no messages to export."],
+  "ext.browserPermission.minimal": ["最低权限模式", "Minimum permission"],
+  "ext.browserPermission.read": ["读取权限模式", "Read permission"],
+  "ext.browserPermission.full": ["完全权限模式", "Full browser permission"],
+  "ext.browserPermission.dangerous": ["高危模式", "High-risk mode"],
+  "ext.browserPermission.minimal.hint": ["网页工具逐次确认。", "Ask before each browser tool call."],
+  "ext.browserPermission.read.hint": ["直接读取和截图，写入前确认。", "Read and capture pages. Ask before editing."],
+  "ext.browserPermission.full.hint": ["允许点击、输入和提交。上传文件和执行脚本仍需确认。", "Allow clicking, typing and submitting. Ask before uploading files or running scripts."],
+  "ext.browserPermission.dangerous.hint": ["限获准的标签页与站点，最多 15 分钟。可直接填写、提交及读取指定页面信息。", "Limited to the approved tab and site for up to 15 minutes. Allows filling, submitting and inspecting specific page data."],
+  "ext.dangerousConfirmTitle": ["为 {origin} 的当前标签页启用高危模式？", "Enable high-risk mode for the current tab at {origin}?"],
+  "ext.dangerousConfirmDetail": ["AI 可直接点击、填写和提交，包括可能更改站点数据的操作。文件上传、任意脚本和本机操作仍执行现有审批。授权最多持续 15 分钟，急停、关闭该标签或转到其他站点时立即失效。", "AI can click, fill and submit directly, including actions that may change site data. File uploads, arbitrary scripts and local operations still follow existing approval rules. The grant lasts up to 15 minutes and ends on emergency stop, tab closure or navigation to another site."],
+  "ext.dangerousConfirmButton": ["启用高危模式", "Enable high-risk mode"],
+  "ext.dangerousNotEnabled": ["高危模式未启用。请在普通网页标签页中确认授权。", "High-risk mode is off. Confirm the grant with a web page open."],
+  "ext.dangerousExpired": ["高危授权已失效。请重新确认权限后再执行此操作。", "The high-risk grant has expired. Confirm permissions before trying this action again."],
+  "ext.dangerousFrame": ["该嵌入页面不在高危授权的站点范围内。", "This embedded page is outside the site granted high-risk access."],
   "ext.modelPlaceholder": [
     "输入模型名，回车保存",
     "Enter a model name; press Enter to save"
@@ -1855,6 +1959,34 @@
     "书签",
     "Bookmarks"
   ],
+  "favorites.title": ["收藏夹", "Favorites"],
+  "favorites.search": ["搜索收藏", "Search favorites"],
+  "favorites.folder": ["收藏文件夹", "Favorite folders"],
+  "favorites.allFolders": ["全部文件夹", "All folders"],
+  "favorites.saveCurrent": ["收藏当前页", "Save current page"],
+  "favorites.currentSaved": ["当前页已收藏", "Current page saved"],
+  "favorites.manage": ["管理收藏", "Manage favorites"],
+  "favorites.loading": ["正在读取收藏…", "Loading favorites…"],
+  "favorites.unavailable": ["操作未完成，请重新打开收藏夹。", "Reopen Favorites and try again."],
+  "menu.zoomCurrent": ["缩放（{n}%）", "Zoom ({n}%)"],
+  "menu.moreTools": ["更多工具", "More tools"],
+  "menu.zoom": ["缩放", "Zoom"],
+  "menu.fullscreen": ["进入全屏", "Enter full screen"],
+  "menu.exitFullscreen": ["退出全屏", "Exit full screen"],
+  "menu.extensions": ["功能插件", "Extensions"],
+  "menu.split": ["分屏", "Split view"],
+  "menu.endSplit": ["退出分屏", "Exit split view"],
+  "menu.splitTab": ["选择要并排显示的标签页", "Choose a tab to show alongside"],
+  "menu.splitCopy": ["在右侧打开当前页副本", "Open a copy of this page on the right"],
+  "menu.screenshot": ["网页截图…", "Save page screenshot…"],
+  "menu.screenshotFailed": ["无法保存网页截图", "Couldn't save the page screenshot"],
+  "menu.devtools": ["开发者工具", "Developer tools"],
+  "menu.devtoolsClose": ["关闭开发者工具", "Close developer tools"],
+  "menu.devtoolsNoPage": ["先打开一个网页，再使用开发者工具。", "Open a web page to use developer tools."],
+  "menu.devtoolsFailed": ["开发者工具未能打开或更新，请重试。", "Developer tools could not open or update. Try again."],
+  "menu.devtoolsDock": ["停靠位置", "Dock position"],
+  "menu.devtoolsRight": ["右侧", "Right"],
+  "menu.devtoolsBottom": ["底部", "Bottom"],
   "menu.libraryHistory": [
     "浏览记录",
     "History"
@@ -2156,8 +2288,8 @@
     "Failed to send the annotation to the external chat: {err}"
   ],
   "app.annotationExternalUnavailable": [
-    "外部工具模式下标注不会送达：请先在面板打开 Codex / Claude 会话，或切换到内置模型 / opencode 模式",
-    "Annotations are not delivered in external-tool mode: open a Codex / Claude chat in the panel first, or switch to the built-in model / opencode mode"
+    "请先在面板打开 Codex、Claude Code 或 DeepSeek Harness 会话，或切换到内置模型或 OpenCode 模式。",
+    "Open a Codex, Claude Code, or DeepSeek Harness chat in the panel, or switch to the built-in model or OpenCode."
   ],
   "app.annotationBuiltinSwitched": [
     "标注对应的内置会话已切换，请重新提交",
@@ -2714,8 +2846,8 @@
     "Off"
   ],
   "menu.browserSettings": [
-    "浏览器设置…",
-    "Browser settings…"
+    "设置",
+    "Settings"
   ],
   "menu.print": [
     "打印…",

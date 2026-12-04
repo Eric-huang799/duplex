@@ -5,6 +5,10 @@
 
 export type LlmProtocol = 'openai-chat' | 'anthropic-messages' | 'openai-responses' | 'gemini'
 
+export type ProviderTestResult =
+  | { status: 'ok'; images: 'off' | 'configured' | 'unsupported-protocol' }
+  | { status: 'auth' | 'model' | 'endpoint' | 'network' | 'timeout' | 'rate-limit' | 'response' }
+
 export const LLM_PROTOCOLS: LlmProtocol[] = [
   'openai-chat',
   'anthropic-messages',

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { LLM_PROTOCOLS, PROTOCOL_LABELS, type LlmProtocol } from '../../../shared/llm'
+import { LLM_PROTOCOLS, PROTOCOL_LABELS, type LlmProtocol, type ProviderTestResult } from '../../../shared/llm'
 import { hostOfUrl, isTrustedImportedHost } from '../../../shared/trusted-hosts'
 import { useI18n } from '../i18n'
 import { ModelCapability } from './ModelCapability'
@@ -18,6 +18,7 @@ interface MaskedProvider {
   authSource?: AuthSource
   idleTimeoutMs?: number
   allowCustomHost?: boolean
+  imageInput?: boolean
 }
 
 interface EditingState {
@@ -32,6 +33,7 @@ interface EditingState {
   hasKey?: boolean
   idleTimeoutSec: string
   allowCustomHost: boolean
+  imageInput?: boolean
 }
 
 const PROTOCOL_SHORT: Record<LlmProtocol, string> = {
@@ -111,6 +113,8 @@ export function ProvidersPanel({
   const [confirmSwitch, setConfirmSwitch] = useState<{ id: string; stage: number } | null>(null)
   const [importStage, setImportStage] = useState(0)
   const [busy, setBusy] = useState(false)
+  const [testingProvider, setTestingProvider] = useState<string | null>(null)
+  const [diagnostic, setDiagnostic] = useState<{ id: string; result: ProviderTestResult } | null>(null)
   const [error, setError] = useState('')
   const [importInfo, setImportInfo] = useState<{
     found: boolean
@@ -272,6 +276,7 @@ export function ProvidersPanel({
         baseUrl: editing.baseUrl,
         model: editing.model,
         protocol: editing.protocol,
+        imageInput: editing.imageInput === true,
         authType: editing.authType,
         authSource: editing.authType === 'import' ? (editing.authSource ?? 'codex') : undefined,
         apiKey: editing.apiKey.trim() || undefined,
@@ -403,12 +408,35 @@ export function ProvidersPanel({
                     </>}
               </div>
               <ModelCapability baseUrl={p.baseUrl} model={p.model} />
+              <button type="button" className="provider-test-button"
+                disabled={testingProvider !== null || editing !== null}
+                onClick={async (event) => {
+                  event.stopPropagation()
+                  setTestingProvider(p.id)
+                  setDiagnostic(null)
+                  try {
+                    const result = await window.cobrowse.agentProviderTest(p.id)
+                    setDiagnostic({ id: p.id, result })
+                  } catch {
+                    setDiagnostic({ id: p.id, result: { status: 'response' } })
+                  } finally {
+                    setTestingProvider(null)
+                  }
+                }}>
+                {t(testingProvider === p.id ? 'providers.testing' : 'providers.test')}
+              </button>
+              {diagnostic?.id === p.id && <div className="provider-test-result" role="status">
+                {t(`providers.test.${diagnostic.result.status}`)}
+                {diagnostic.result.status === 'ok' && ` ${t(`providers.images.${diagnostic.result.images}`)}`}
+              </div>}
             </div>
             <button
               className="provider-mini"
               title={t('lib.edit')}
+              disabled={testingProvider === p.id}
               onClick={(e) => {
                 e.stopPropagation()
+                if (diagnostic?.id === p.id) setDiagnostic(null)
                 setEditing({
                   id: p.id,
                   name: p.name,
@@ -416,6 +444,7 @@ export function ProvidersPanel({
                   model: p.model,
                   apiKey: '',
                   protocol: p.protocol,
+                  imageInput: p.imageInput,
                   authType: p.authType,
                   authSource: p.authSource,
                   hasKey: p.hasKey,
@@ -468,7 +497,7 @@ export function ProvidersPanel({
             <span>{t('providers.protocol')}</span>
             <select
               value={editing.protocol}
-              onChange={(e) => setEditing({ ...editing, protocol: e.target.value as LlmProtocol })}
+              onChange={(e) => setEditing({ ...editing, protocol: e.target.value as LlmProtocol, imageInput: false })}
             >
               {LLM_PROTOCOLS.map((p) => (
                 <option key={p} value={p}>
@@ -483,7 +512,7 @@ export function ProvidersPanel({
               value={editing.baseUrl}
               spellCheck={false}
               placeholder="https://api.deepseek.com/v1"
-              onChange={(e) => setEditing({ ...editing, baseUrl: e.target.value })}
+              onChange={(e) => setEditing({ ...editing, baseUrl: e.target.value, imageInput: false })}
             />
           </label>
           <label>
@@ -492,9 +521,14 @@ export function ProvidersPanel({
               value={editing.model}
               spellCheck={false}
               placeholder="deepseek-v4-flash"
-              onChange={(e) => setEditing({ ...editing, model: e.target.value })}
+              onChange={(e) => setEditing({ ...editing, model: e.target.value, imageInput: false })}
             />
           </label>
+          {editing.protocol === 'openai-responses' && <label className="checkbox-row">
+            <input type="checkbox" checked={editing.imageInput === true}
+              onChange={e => setEditing({ ...editing, imageInput: e.target.checked })} />
+            <span>{t('providers.imageInput')}</span>
+          </label>}
           <label>
             <span>{t('providers.authType')}</span>
             <select

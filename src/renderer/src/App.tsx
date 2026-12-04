@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { CollaborationState, LoadErrorInfo, MirrorEvent, TabInfo } from '../../shared/protocol'
+import type { CollaborationState, DevToolsToolbar, LoadErrorInfo, MirrorEvent, TabInfo } from '../../shared/protocol'
 import type { I18nKey } from '../../shared/i18n'
 import { useI18n } from './i18n'
 import { matchesBinding, parseBinding } from '../../shared/hotkeys'
@@ -15,6 +15,7 @@ import { PermissionBar } from './components/PermissionBar'
 import { SettingsPanel } from './components/SettingsPanel'
 import { SiteRiskBar, type SiteRiskNotice } from './components/SiteRiskBar'
 import { CommandPalette, type PaletteCommand } from './components/CommandPalette'
+import { DevToolsSplitter } from './components/DevToolsSplitter'
 import type { PermissionAnswer, PermissionAskRequest } from '../../shared/permissions'
 
 export interface LocalMessage {
@@ -24,7 +25,7 @@ export interface LocalMessage {
 }
 
 function mergeMirror(prev: MirrorEvent[], ev: MirrorEvent): MirrorEvent[] {
-  if (ev.kind === 'text' || ev.kind === 'reasoning' || ev.kind === 'tool') {
+  if (ev.kind === 'text' || ev.kind === 'reasoning' || ev.kind === 'tool' || ev.kind === 'task-report') {
     const idx = prev.findIndex(
       (p) => p.kind === ev.kind && (p as { partID?: string }).partID === ev.partID
     )
@@ -49,6 +50,7 @@ interface EmergencyStopEvent {
   aborted?: boolean | number
   killed?: number
   dropped?: number
+  tasks?: number
 }
 
 type TFn = (key: I18nKey, vars?: Record<string, string | number>) => string
@@ -58,8 +60,7 @@ function emergencyStopText(t: TFn, s: EmergencyStopEvent): string {
   const killed = typeof s.killed === 'number' ? s.killed : null
   const dropped = typeof s.dropped === 'number' ? s.dropped : null
   if (ops == null && killed == null && dropped == null) return t('app.stopAll')
-  const n = ops ?? (s.aborted === true ? 1 : 0)
-  return t('app.stopDetail', { n, killed: killed ?? 0, dropped: dropped ?? 0 })
+  return t('app.stopDetail', { killed: killed ?? 0, dropped: dropped ?? 0, tasks: s.tasks ?? 0 })
 }
 
 export default function App(): React.JSX.Element {
@@ -119,7 +120,6 @@ export default function App(): React.JSX.Element {
   const [downloads, setDownloads] = useState<DownloadRecord[]>([])
   const [library, setLibrary] = useState<'bookmarks' | 'history' | 'downloads' | null>(null)
   /** 浏览器设置（工具菜单打开；AI 面板不是它的入口）。 */
-  const [settingsOpen, setSettingsOpen] = useState(false)
   /** 真人浏览的可疑站点预警（只提示、不拦截）。 */
   const [siteRisk, setSiteRisk] = useState<SiteRiskNotice | null>(null)
   useEffect(() => {
@@ -143,6 +143,8 @@ export default function App(): React.JSX.Element {
   const [agentEvents, setAgentEvents] = useState<MirrorEvent[]>([])
   const [confirms, setConfirms] = useState<PermissionRequest[]>([])
   const [stopKeys, setStopKeys] = useState<string[]>(['F2', 'Ctrl+Shift+K'])
+  const [systemStopKeys, setSystemStopKeys] = useState<string[] | null>(null)
+  const [hasPendingRevision, setHasPendingRevision] = useState(false)
   const [shortcuts, setShortcuts] = useState<Record<string, string>>(() => ({
     ...DEFAULT_SHORTCUTS
   }))
@@ -153,6 +155,7 @@ export default function App(): React.JSX.Element {
   const [findResult, setFindResult] = useState<{ tabId: number; matches: number; activeMatch: number } | null>(null)
   const [loadError, setLoadError] = useState<LoadErrorInfo | null>(null)
   const [annotationActive, setAnnotationActive] = useState(false)
+  const [devToolsToolbar, setDevToolsToolbar] = useState<DevToolsToolbar | null>(null)
   const [aiPaused, setAiPaused] = useState(false)
   const [providersChecked, setProvidersChecked] = useState(() => savedPanelMode() !== null)
   const [initialShowProviders, setInitialShowProviders] = useState(false)
@@ -259,16 +262,18 @@ export default function App(): React.JSX.Element {
     if (findTabRef.current != null) void window.cobrowse.tabAction({ type: 'findPrev', url: findText, tabId: findTabRef.current })
   }, [findText])
 
-  const respondConfirm = useCallback((id: number, ok: boolean): void => {
-    void window.cobrowse.agentConfirmRespond(id, ok)
-    setConfirms((prev) => {
-      const next: PermissionRequest[] = prev.map((c) =>
-        c.id === id ? { ...c, state: ok ? 'allowed' : 'denied' } : c
-      )
-      // 已处理的历史只留最近 30 条：界面上它是折叠列表，不该无限增长
-      const pending = next.filter((c) => c.state === 'pending')
-      const resolved = next.filter((c) => c.state !== 'pending').slice(-30)
-      return [...pending, ...resolved]
+  const respondConfirm = useCallback((id: number, ok: boolean, roundRead?: boolean): void => {
+    void window.cobrowse.agentConfirmRespond(id, ok, roundRead).then(result => {
+      if (!result.ok) return
+      setConfirms((prev) => {
+        const next: PermissionRequest[] = prev.map((c) =>
+          c.id === id && c.state === 'pending' ? { ...c, state: ok ? 'allowed' : 'denied' } : c
+        )
+        // Keep recent decisions in the collapsed history.
+        const pending = next.filter((c) => c.state === 'pending')
+        const resolved = next.filter((c) => c.state !== 'pending').slice(-30)
+        return [...pending, ...resolved]
+      })
     })
   }, [])
 
@@ -303,23 +308,6 @@ export default function App(): React.JSX.Element {
     }
   }, [])
 
-  const startParallelDemo = useCallback((): void => {
-    // 打开探针页，再让两个会话同时操作它（验收用；探针服务：node tools\probe-server.mjs 8799）
-    void window.cobrowse.tabAction({ type: 'newTab', url: 'http://127.0.0.1:8799/' })
-    // 每次演示用新会话 id：复用旧 id 会带着上一轮的 ref 历史，导致快照/点击互相干扰
-    const stamp = Date.now().toString(36)
-    window.setTimeout(() => {
-      void window.cobrowse.agentParallelStart(
-        '点击页面上的"计数按钮"两次，每次先 snapshot 看一下计数。只用工具，不要写长解释。',
-        `demo-a-${stamp}`
-      )
-      void window.cobrowse.agentParallelStart(
-        '在页面的输入框里输入 duplex，然后 evaluate 读回它的值。只用工具，不要写长解释。',
-        `demo-b-${stamp}`
-      )
-    }, 1500)
-  }, [])
-
   useEffect(() => {
     setChromeOverlay('library', library !== null)
     return () => setChromeOverlay('library', false)
@@ -330,7 +318,9 @@ export default function App(): React.JSX.Element {
       setTabs(s.tabs)
       setActiveTabId(s.activeTabId)
       setMirror(s.mirror)
+      setDevToolsToolbar(s.devToolsToolbar)
     })
+    const offDevToolsToolbar = window.cobrowse.onDevToolsToolbarChanged(setDevToolsToolbar)
     void window.cobrowse.browserData().then((data) => setBrowserData(data))
     const offBrowserData = window.cobrowse.onBrowserData(setBrowserData)
     void window.cobrowse.downloadsList().then((rows) => applyDownloads(rows, true))
@@ -353,11 +343,21 @@ export default function App(): React.JSX.Element {
       if (action === 'find') openFind()
       if (action === 'togglePanel') toggleAI()
       if (action === 'annotationToggle') void window.cobrowse.annotationToggle()
-      if (action === 'menu:library-bookmarks') setLibrary('bookmarks')
+      if (action === 'menu:library-bookmarks' || action === 'menu:library-history-full' || action === 'menu:library-downloads') {
+        setLibrary(action === 'menu:library-bookmarks' ? 'bookmarks' : action === 'menu:library-downloads' ? 'downloads' : 'history')
+      }
       if (action === 'menu:library-history') window.dispatchEvent(new Event('duplex:open-recent-history'))
-      if (action === 'menu:library-downloads') setLibrary('downloads')
-      if (action === 'menu:browser-settings') setSettingsOpen(true)
+      if (action === 'menu:browser-settings') {
+        setLibrary(null)
+        void window.cobrowse.tabAction({ type: 'settings' })
+      }
+      if (action === 'menu:show-page') {
+        setLibrary(null)
+      }
       if (action === 'menu:pdf-failed') showToast(t('menu.pdfFailed', { err: '' }))
+      if (action === 'menu:screenshot-failed') showToast(t('menu.screenshotFailed'))
+      if (action === 'menu:devtools-no-page') showToast(t('menu.devtoolsNoPage'))
+      if (action === 'menu:devtools-failed') showToast(t('menu.devtoolsFailed'))
       if (action === 'menu:pdf-done') showToast(t('menu.pdfDone'))
       if (action === 'menu:stopkeys') window.dispatchEvent(new Event('duplex:open-stopkeys'))
       if (action === 'menu:shortcuts') window.dispatchEvent(new Event('duplex:open-shortcuts'))
@@ -436,6 +436,10 @@ export default function App(): React.JSX.Element {
       setAgentEvents((prev) => mergeMirror(prev, ev))
     })
     const offConfirm = window.cobrowse.onAgentConfirm((req) => {
+      if (req.kind === 'browser') {
+        setInitialShowProviders(false)
+        setCollapsed(false)
+      }
       setConfirms((prev) => {
         const next = [...prev.filter((c) => c.id !== req.id), { ...req, state: 'pending' as const }]
         return next.length > 20 ? next.slice(next.length - 20) : next
@@ -447,7 +451,7 @@ export default function App(): React.JSX.Element {
         prev.map((c) => {
           if (c.state !== 'pending') return c
           if (s && s.id != null && c.id !== s.id) return c
-          return { ...c, state: s && s.id != null ? ('expired' as const) : ('stopped' as const) }
+          return { ...c, state: s.state ?? (s.id != null ? 'expired' : 'stopped') }
         })
       )
     })
@@ -461,6 +465,7 @@ export default function App(): React.JSX.Element {
       offFindResult()
       offAnnotation()
       offLoadError()
+      offDevToolsToolbar()
       offShortcut()
       offShortcuts()
       offBrowserData()
@@ -586,8 +591,18 @@ export default function App(): React.JSX.Element {
       .emergencyKeysGet()
       .then((s) => {
         if (Array.isArray(s.keys) && s.keys.length > 0) setStopKeys(s.keys)
+        setSystemStopKeys(s.systemKeys)
       })
       .catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    const update = (tasks: Awaited<ReturnType<typeof window.cobrowse.agentTasks>>): void => {
+      setHasPendingRevision(tasks.some(task => task.revisionStatus && !task.handoff))
+    }
+    const off = window.cobrowse.onAgentTasks(update)
+    void window.cobrowse.agentTasks().then(update).catch(() => undefined)
+    return off
   }, [])
 
   useEffect(() => {
@@ -857,11 +872,14 @@ export default function App(): React.JSX.Element {
             }
             else void window.cobrowse.tabAction({ type: a, url, tabId: activeTabId ?? undefined })
           }}
-          onStopKeysChanged={(keys) => setStopKeys(keys)}
+          onStopKeysChanged={(keys) => {
+            setStopKeys(keys)
+            void window.cobrowse.emergencyKeysGet().then(s => setSystemStopKeys(s.systemKeys)).catch(() => undefined)
+          }}
           bookmarked={browserData.bookmarks.some((b) => b.url === activeTab?.url)}
-          onBookmark={() => void toggleBookmark()}
           onToggleAI={toggleAI}
           aiOpen={!collapsed}
+          aiWorking={collaboration.tabs.some(tab => tab.tabId === activeTabId && tab.owner !== null)}
           onChromeOverlayChange={setChromeOverlay}
           annotationActive={annotationActive}
           onToggleAnnotation={() => void window.cobrowse.annotationToggle()}
@@ -869,36 +887,29 @@ export default function App(): React.JSX.Element {
           history={browserData.history}
           onOpenHistory={() => setLibrary('history')}
         />
-        {(aiPaused || confirms.some((c) => c.state === 'pending') || collaboration.tabs.some((tab) => tab.owner || tab.paused)) && (
+        {(aiPaused || hasPendingRevision || systemStopKeys?.length === 0 || confirms.some((c) => c.state === 'pending') || collaboration.tabs.some((tab) => tab.paused)) && (
           <div className="collaboration-bar" role="status">
-            {aiPaused && <span>{t('app.aiPausedBanner')} <button onClick={() => window.cobrowse.resumeAi()}>{t('app.resumeAi')}</button></span>}
+            {(aiPaused || hasPendingRevision) && <span>{t(aiPaused ? 'app.aiPausedBanner' : 'app.taskRevisionWaiting')} <button onClick={() => window.cobrowse.resumeAi()}>{t('app.resumeAi')}</button></span>}
+            {systemStopKeys?.length === 0 && <span>{t('app.noSystemStopKey')}</span>}
             {confirms.some((c) => c.state === 'pending') && <button onClick={() => { setCollapsed(false); localStorage.setItem('duplex-ai-open', 'true') }}>{t('app.viewPending')}</button>}
             {collaboration.tabs
-              .filter((tab) => tab.owner || tab.paused)
+              .filter((tab) => tab.paused)
               // 当前标签排最前：用户最关心的是"我现在这页谁在开"
               .sort((a, b) => Number(b.tabId === activeTabId) - Number(a.tabId === activeTabId))
               .map((state) => (
                 <span key={state.tabId} style={state.tabId === activeTabId ? { fontWeight: 600 } : undefined}>
                   {state.tabId === activeTabId ? '› ' : ''}
                   {t('app.taskTab', { id: state.tabId })} ·{' '}
-                  {state.paused
-                    ? `${t('app.humanTakeover')}${state.reason ? ` (${state.reason})` : ''}`
-                    : state.scrolling
-                      ? t('app.humanReading')
-                      : t('app.aiProcessing')}
-                  <button
+                  {t('app.humanTakeover')}{state.reason ? ` (${state.reason})` : ''}
+                  {!aiPaused && <button
                     onClick={() => {
-                      // 双向交接：暂停了就把方向盘交回 AI，AI 在开就收回来
-                      const action = state.paused
-                        ? window.cobrowse.collaborationResume(state.tabId)
-                        : window.cobrowse.collaborationPause(state.tabId)
-                      void action.then((r) => {
+                      void window.cobrowse.collaborationResume(state.tabId).then((r) => {
                         if (!r.ok) showToast(r.error || t('app.resumeFailed'))
                       })
                     }}
                   >
-                    {state.paused ? t('app.resumeTabAi') : t('app.takeOver')}
-                  </button>
+                    {t('app.resumeTabAi')}
+                  </button>}
                 </span>
               ))}
           </div>
@@ -931,6 +942,10 @@ export default function App(): React.JSX.Element {
           </div>
         )}
         <div className="content" ref={contentRef}>
+          {activeTab?.settingsSection && <SettingsPanel
+            section={activeTab.settingsSection}
+            onSection={section => void window.cobrowse.tabAction({ type: 'settingsSection', url: section, tabId: activeTab.id })}
+          />}
           {showStartPage && (
             <StartPage
               onNavigate={navigate}
@@ -945,13 +960,6 @@ export default function App(): React.JSX.Element {
             />
           )}
         </div>
-        {settingsOpen && (
-          <div className="library-overlay" style={{ top: contentTop }}>
-            <div className="settings-sheet">
-              <SettingsPanel onClose={() => setSettingsOpen(false)} />
-            </div>
-          </div>
-        )}
         {library && <div className="library-overlay" style={{ top: contentTop }}><BrowserPanel
           section={library} data={browserData} downloads={downloads} onClose={() => setLibrary(null)}
           onNavigate={(url) => { setLibrary(null); navigate(url) }}
@@ -976,6 +984,7 @@ export default function App(): React.JSX.Element {
           {providersChecked && (
             <SidePanel
               width={panelWidth}
+              tabs={tabs}
               events={mirror}
               localMsgs={localMsgs}
               onSend={(t) => void send(t)}
@@ -986,15 +995,34 @@ export default function App(): React.JSX.Element {
               externalTool={externalTool}
               onExternalToolChange={changeExternalTool}
               confirms={confirms}
+              aiPaused={aiPaused}
               onConfirmRespond={respondConfirm}
               initialShowProviders={initialShowProviders}
               parallel={parallel}
-              onStartParallelDemo={startParallelDemo}
               selectionAsk={selectionAsk}
               onAgentSessionDeleted={() => setAgentEvents([])}
             />
           )}
         </>
+      )}
+
+      {devToolsToolbar && <DevToolsSplitter key={`${devToolsToolbar.id}:${devToolsToolbar.dock}`} {...devToolsToolbar} />}
+
+      {devToolsToolbar && (
+        <div className="devtools-dock-toolbar" role="group" aria-label={t('menu.devtools')}
+          style={{ left: devToolsToolbar.bounds.x, top: devToolsToolbar.bounds.y,
+            width: devToolsToolbar.bounds.width, height: devToolsToolbar.bounds.height }}>
+          <span>{t('menu.devtools')}</span>
+          {(['right', 'bottom'] as const).map(dock => (
+            <button key={dock} type="button" data-dock={dock} aria-pressed={devToolsToolbar.dock === dock}
+              onClick={() => void window.cobrowse.devToolsToolbarAction(devToolsToolbar.id, dock)}>
+              {t(dock === 'right' ? 'menu.devtoolsRight' : 'menu.devtoolsBottom')}
+            </button>
+          ))}
+          <button type="button" data-dock="close" title={t('menu.devtoolsClose')}
+            aria-label={t('menu.devtoolsClose')}
+            onClick={() => void window.cobrowse.devToolsToolbarAction(devToolsToolbar.id, 'close')}>×</button>
+        </div>
       )}
 
       {(stopToast || toast || loadError) && (

@@ -63,4 +63,17 @@ describe('interruptibleAwait / interruptibleSleep (emergency stop)', () => {
     endOperation(ac)
     expect(Date.now() - t0).toBeLessThan(3000)
   })
+  it('can interrupt typing on one tab without cancelling reads or other actions', () => {
+    const typing = beginOperation({ tabId: 1, mutates: true, tool: 'type' })
+    const sibling = beginOperation({ tabId: 1, mutates: true, tool: 'click' })
+    const otherTab = beginOperation({ tabId: 2, mutates: true, tool: 'type' })
+    try {
+      abortOperation({ tabId: 1, tool: 'type' })
+      expect(typing.signal.aborted).toBe(true)
+      expect(sibling.signal.aborted).toBe(false)
+      expect(otherTab.signal.aborted).toBe(false)
+    } finally {
+      for (const operation of [typing, sibling, otherTab]) endOperation(operation)
+    }
+  })
 })

@@ -1,25 +1,32 @@
-import type { AgentTask, BrowserDataSnapshot, ChatSendResult, CollaborationState, ContentBounds, DownloadRecord, ExternalSessionState, LoadErrorInfo, MirrorEvent, SessionSummary, TabInfo } from '../../shared/protocol'
+import type { AgentTask, BrowserDataSnapshot, BrowserMenuAction, BrowserMenuState, BrowserToolsSide, ChatSendResult, CollaborationState, ContentBounds, DevToolsDock, DevToolsToolbar, DownloadRecord, ExternalSessionState, LoadErrorInfo, MirrorEvent, SessionSummary, StartPageBackground, StartPageBackgroundMode, StartPageBackgroundResult, TabInfo, ToolbarPopupAnchor } from '../../shared/protocol'
 import type { PermissionAnswer, PermissionAskRequest } from '../../shared/permissions'
-import type { LlmProtocol } from '../../shared/llm'
+import type { LlmProtocol, ProviderTestResult } from '../../shared/llm'
+import type { BrowserPermissionProfile, CodexBrowserPermissionLevel } from '../../shared/codex-browser-permissions'
 import type { FeatureInfo, FeatureStatusEntry } from '../../shared/features'
 
 interface CobrowseApi {
-  ready(): Promise<{ tabs: TabInfo[]; activeTabId: number | null; mirror: MirrorEvent[] }>
+  ready(): Promise<{ tabs: TabInfo[]; activeTabId: number | null; mirror: MirrorEvent[]; devToolsToolbar: DevToolsToolbar | null }>
+  devToolsToolbarAction(id: number, action: DevToolsDock | 'close'): Promise<void>
+  devToolsResize(id: number, dock: DevToolsDock, position: number): void
+  onDevToolsToolbarChanged(cb: (state: DevToolsToolbar | null) => void): () => void
   onTabs(cb: (tabs: TabInfo[], activeTabId: number | null) => void): () => void
   onBrowserShortcut(cb: (action: string) => void): () => void
   getPlatform(): string
   onFindResult(cb: (r: { tabId: number; matches: number; activeMatch: number }) => void): () => void
   showTabContextMenu(tabId: number, x: number, y: number): void
   showEngineMenu(x: number, y: number): void
-  showToolsMenu(
-    x: number,
-    y: number,
-    state: { annotationActive: boolean; theme: string }
-  ): void
+  showToolsMenu(anchor: ToolbarPopupAnchor): void
+  browserMenuState(): Promise<BrowserMenuState | null>
+  browserToolsOpen(rowTop: number, focus: boolean): void
+  browserToolsPointer(inside: boolean): void
+  browserToolsClose(): void
+  onBrowserToolsChanged(cb: (side: BrowserToolsSide | null, restore: boolean) => void): () => void
+  browserMenuAction(action: BrowserMenuAction, targetTabId?: number): Promise<{ ok: boolean; zoom?: number }>
   onSearchEngineChanged(cb: (engine: string) => void): () => void
-  onThemeChanged(cb: (theme: 'system' | 'light' | 'dark') => void): () => void
   downloadConfirmGet(): Promise<{ enabled: boolean }>
   downloadConfirmSet(enabled: boolean): Promise<{ ok: boolean; error?: string }>
+  agentAutoContinueGet(): Promise<{ rounds: number }>
+  agentAutoContinueSet(rounds: number): Promise<{ ok: boolean; error?: string }>
   shortcutsGet(): Promise<{ shortcuts: Record<string, string>; defaults: Record<string, string> }>
   shortcutsSet(partial: Record<string, string | null>): Promise<{
     ok: boolean
@@ -96,6 +103,9 @@ interface CobrowseApi {
   tabAction(a: { type: string; url?: string; tabId?: number; value?: number }): Promise<unknown>
   browserData(): Promise<BrowserDataSnapshot>
   onBrowserData(cb: (data: BrowserDataSnapshot) => void): () => void
+  showFavorites(anchor: { right: number; bottom: number }): void
+  favoritesState(): Promise<(Pick<BrowserDataSnapshot, 'bookmarks' | 'bookmarkFolders'> & { currentUrl: string | null }) | null>
+  favoritesAction(action: 'close' | 'manage' | 'save' | 'open', url?: string): Promise<{ ok: boolean; error?: string }>
   bookmarkToggle(record: { url: string; title: string; favicon?: string }): Promise<{ bookmarked: boolean }>
   historyRemove(url: string, visitedAt: number): Promise<{ ok: boolean }>
   historyClear(): Promise<{ ok: boolean }>
@@ -128,6 +138,7 @@ interface CobrowseApi {
     title?: string
     startedAt?: number
     model?: string
+    externalSession?: { toolId: string; id: string }
   }): Promise<{ ok: boolean; file?: string; error?: string }>
   onSiteRisk(
     cb: (payload: { url: string; level: 'notice' | 'warn'; reasons: string[] }) => void
@@ -140,6 +151,9 @@ interface CobrowseApi {
   annotationToggle(): Promise<{ ok: boolean; active: boolean }>
   onAnnotationState(cb: (active: boolean) => void): () => void
   getTheme(): Promise<{ theme: 'system' | 'light' | 'dark' }>
+  startBackgroundGet(): Promise<StartPageBackground>
+  startBackgroundSet(mode: StartPageBackgroundMode): Promise<StartPageBackgroundResult>
+  startBackgroundPick(): Promise<StartPageBackgroundResult>
   setTheme(theme: 'system' | 'light' | 'dark'): Promise<{ ok: boolean; theme?: string; error?: string }>
   sessionCommand(cmd: { action: string; sessionID?: string | null; title?: string }): Promise<unknown>
   sessionState(): Promise<{
@@ -148,8 +162,10 @@ interface CobrowseApi {
     sessions: SessionSummary[]
   }>
   onAgent(cb: (ev: MirrorEvent & { info?: string }) => void): () => void
-  agentSend(text: string, options?: { interrupt?: boolean }): Promise<{ ok: boolean; error?: string }>
+  agentSend(text: string, options?: { interrupt?: boolean; revisionTask?: { id: string; backgroundSessionId?: string } }): Promise<{ ok: boolean; error?: string; reply?: string }>
   agentTasks(): Promise<AgentTask[]>
+  agentConfirmReport(partID: string): Promise<boolean>
+  agentVerifySubmission(partID: string, pendingId: string): Promise<boolean>
   agentPauseTask(id: string, paused: boolean, backgroundSessionId?: string): Promise<boolean>
   onAgentTasks(callback: (tasks: AgentTask[]) => void): () => void
   agentAbort(): Promise<unknown>
@@ -232,9 +248,11 @@ interface CobrowseApi {
       authSource?: 'codex' | 'opencode'
       allowCustomHost?: boolean
       idleTimeoutMs?: number
+      imageInput?: boolean
     }>
     activeId: string | null
   }>
+  agentProviderTest(id: string): Promise<ProviderTestResult>
   agentProviderSave(cfg: {
     id?: string
     name?: string
@@ -246,6 +264,7 @@ interface CobrowseApi {
     authSource?: string
     allowCustomHost?: boolean
     idleTimeoutMs?: number
+    imageInput?: boolean
     clearApiKey?: boolean
   }): Promise<{ ok: boolean; error?: string; id?: string }>
   agentProviderRemove(id: string): Promise<{ ok: boolean; error?: string }>
@@ -265,12 +284,13 @@ interface CobrowseApi {
       cwd: string
       skill: string
       tool?: string
-      kind?: 'write' | 'command' | 'script'
+      kind?: 'write' | 'command' | 'script' | 'browser'
       preview?: string
+      allowRoundRead?: boolean
       expiresAt?: number
     }) => void
   ): () => void
-  agentConfirmRespond(id: number, ok: boolean): Promise<{ ok: boolean }>
+  agentConfirmRespond(id: number, ok: boolean, roundRead?: boolean): Promise<{ ok: boolean }>
   skillsList(): Promise<
     Array<{
       id: string
@@ -296,7 +316,7 @@ interface CobrowseApi {
     Array<{
       id: string
       name: string
-      kind: 'opencode' | 'codex' | 'claude' | 'gemini' | 'qwen' | 'custom'
+      kind: 'opencode' | 'codex' | 'claude' | 'gemini' | 'qwen' | 'deepseek-harness' | 'custom'
       builtin: boolean
       available: boolean
       sessionsDir?: string
@@ -325,6 +345,9 @@ interface CobrowseApi {
     candidates: Array<{ id: string; label: string }>
   }>
   agentsModelSet(toolId: string, model: string): Promise<{ ok: boolean; error?: string }>
+  browserPermissionGet(profile: BrowserPermissionProfile): Promise<CodexBrowserPermissionLevel | null>
+  browserPermissionSet(profile: BrowserPermissionProfile, level: CodexBrowserPermissionLevel): Promise<boolean>
+  onBrowserPermissionChanged(cb: (profile: BrowserPermissionProfile, level: CodexBrowserPermissionLevel) => void): () => void
   agentsModelSyncGlobal(toolId: string): Promise<{
     ok: boolean
     path?: string
@@ -342,16 +365,16 @@ interface CobrowseApi {
   agentsStop(toolId?: string): Promise<{ ok: boolean; killed: number }>
   onAgentsChildren(cb: (count: number) => void): () => void
   onAgentsWatchError(cb: (s: { toolId: string; error: string }) => void): () => void
-  emergencyKeysGet(): Promise<{ keys: string[] }>
+  emergencyKeysGet(): Promise<{ keys: string[]; systemKeys: string[] }>
   emergencyKeysSet(keys: string[]): Promise<{ ok: boolean; keys?: string[]; error?: string }>
   emergencyTakeover(): void
   emergencyState(): Promise<{ paused: boolean; pausedAt: number }>
   resumeAi(): void
   onEmergencyState(cb: (s: { paused: boolean }) => void): () => void
   onEmergencyStop(
-    cb: (s: { via?: string; aborted?: boolean; killed?: number; dropped?: number }) => void
+    cb: (s: { via?: string; aborted?: boolean; killed?: number; dropped?: number; tasks?: number }) => void
   ): () => void
-  onAgentConfirmCancel(cb: (s: { id?: number }) => void): () => void
+  onAgentConfirmCancel(cb: (s: { id?: number; state?: 'stopped' | 'expired' }) => void): () => void
   searchEngineGet(): Promise<{ engine: string; engines: Array<{ key: string; name: string }> }>
   searchEngineSet(engine: string): Promise<{ ok: boolean; error?: string }>
   languageGet(): Promise<{ language: string; systemLocale: string }>

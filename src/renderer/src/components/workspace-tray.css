@@ -1,18 +1,88 @@
+.panel-workspace {
+  flex-shrink: 0;
+  max-height: 46%;
+  overflow: auto;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--bg-elev-2);
+}
+
+.panel-workspace > summary {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 38px;
+  padding: 7px 12px;
+  list-style: none;
+  background: var(--bg-elev-2);
+  cursor: pointer;
+}
+
+.panel-workspace > summary::-webkit-details-marker { display: none; }
+.panel-workspace > summary::before {
+  width: 6px;
+  height: 6px;
+  margin-inline-end: 2px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  color: var(--text-dim);
+  content: '';
+  transform: rotate(-45deg);
+}
+
+.panel-workspace[open] > summary::before { transform: rotate(45deg); }
+.panel-workspace[open] > summary { border-bottom: 1px solid var(--line-soft); }
+.panel-workspace > summary:hover { color: var(--text-strong); }
+.panel-workspace > summary:focus-visible { outline-offset: -2px; }
+
+.ws-summary-title {
+  flex: 1;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ws-permission-badge {
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--text-dim);
+  font-size: 10.5px;
+  text-align: right;
+}
+
+.ws-permission-badge[data-level="dangerous"] {
+  border-color: var(--err);
+  color: var(--err);
+}
+
 .ws-tray {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 8px 12px 10px;
-  border-bottom: 1px solid var(--line-soft, #e5e7eb);
-  background: var(--bg-elev-2, #f8fafc);
+  padding: 10px 12px 12px;
 }
 
 .ws-card {
-  border: 1px solid var(--line-soft, #e5e7eb);
-  border-radius: 10px;
+  border: 1px solid var(--line, #e5e7eb);
+  border-inline-start: 2px solid var(--ws-card-edge, var(--text-faint));
+  border-radius: 6px;
   background: var(--bg-elev, #fff);
-  padding: 8px 10px;
+  padding: 9px 11px;
 }
+
+.ws-card--permission {
+  --ws-card-edge: var(--accent);
+  display: grid;
+  gap: 6px;
+}
+
+.ws-card--permission:has(.ws-permission-dangerous) { --ws-card-edge: var(--err); }
+.ws-card--feature { --ws-card-edge: var(--ok); }
+.ws-card--assets { --ws-card-edge: var(--text-faint); }
+.ws-permission-hint { color: var(--text-dim); font-size: 11px; }
+.ws-permission-dangerous { color: var(--err); }
 
 .ws-card-head {
   display: flex;
@@ -47,6 +117,7 @@
 
 .ws-card-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 6px;
 }
@@ -68,7 +139,7 @@
   cursor: default;
 }
 
-.ws-assets-buttons { display: flex; gap: 6px; }
+.ws-assets-buttons { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 
 .ws-export {
   margin-top: 6px;
@@ -101,14 +172,15 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11px;
-  color: var(--text-dim, #6b7280);
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .ws-assets-empty {
   font-size: 11px;
   color: var(--text-faint, #9aa4b2);
-  padding: 2px 0;
+  margin-top: 6px;
 }
 
 .ws-asset-list {

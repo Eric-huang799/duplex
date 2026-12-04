@@ -44,7 +44,10 @@ export function toResponsesInput(messages: ChatMessage[]): unknown[] {
     input.push({
       type: 'function_call_output',
       call_id: m.tool_call_id ?? '',
-      output: m.content ?? ''
+      output: m.toolImage ? [
+        { type: 'input_text', text: m.content ?? '' },
+        { type: 'input_image', image_url: `data:${m.toolImage.mimeType};base64,${m.toolImage.data}`, detail: 'high' }
+      ] : m.content ?? ''
     })
   }
   return input

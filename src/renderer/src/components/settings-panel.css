@@ -1,30 +1,109 @@
-/* 浏览器设置面板：与其它面板同密度，颜色走主题变量。 */
 .setp {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1));
-  font-size: 12.5px;
-  color: var(--text-strong, #f2f4f8);
+  --settings-canvas: #161616;
+  --settings-sidebar: #1c1c1c;
+  --settings-surface: #212121;
+  --settings-hover: #282828;
+  --settings-border: #363636;
+  --settings-text: #f1f1f1;
+  --settings-muted: #ababab;
+  --settings-accent: #dedede;
+  font-size: 14px;
+  color: var(--settings-text);
 }
 
-.setp-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+@media (prefers-color-scheme: light) {
+  .setp {
+    --settings-canvas: #fafafa;
+    --settings-sidebar: #f2f2f2;
+    --settings-surface: #fff;
+    --settings-hover: #e9e9e9;
+    --settings-border: #d9d9d9;
+    --settings-text: #191919;
+    --settings-muted: #595959;
+    --settings-accent: #303030;
+  }
 }
 
-.setp-title {
-  font-weight: 600;
+.settings-page {
+  display: grid;
+  grid-template-columns: clamp(176px, 18%, 246px) minmax(0, 1fr);
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--settings-canvas);
 }
+
+.settings-nav {
+  padding: clamp(26px, 5vw, 60px) 20px 24px;
+  border-inline-end: 1px solid var(--settings-border);
+  background: var(--settings-sidebar);
+  overflow-y: auto;
+}
+.settings-nav h1 {
+  margin: 0 0 23px;
+  padding-inline: 12px;
+  font-size: 16px;
+  font-weight: 650;
+}
+.settings-nav button, .settings-quick button, .settings-results button {
+  font: inherit;
+  cursor: pointer;
+  color: inherit;
+}
+.settings-nav button {
+  display: block;
+  width: 100%;
+  text-align: start;
+  padding: 11px 12px;
+  margin-bottom: 4px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--settings-muted);
+}
+.settings-nav button:hover, .settings-results button:hover { background: var(--settings-hover); }
+.settings-nav button[aria-current="page"] {
+  background: var(--settings-hover);
+  box-shadow: inset 2px 0 var(--settings-accent);
+  color: var(--settings-text);
+  font-weight: 650;
+}
+.settings-main { min-width: 0; overflow: auto; padding: clamp(24px, 5vw, 62px); }
+.settings-main > * { width: min(100%, 900px); margin-inline: auto; }
+.settings-header { display: flex; align-items: center; justify-content: space-between; gap: 16px 26px; flex-wrap: wrap; }
+.settings-heading { margin: 0; font-size: clamp(26px, 3vw, 38px); font-weight: 680; letter-spacing: -.025em; line-height: 1.2; }
+.settings-search { position: relative; }
+.settings-search { flex: 0 1 290px; max-width: 100%; }
+.settings-search::before, .settings-search::after { position: absolute; content: ''; pointer-events: none; color: var(--settings-muted); }
+.settings-search::before { width: 10px; height: 10px; border: 1.5px solid currentColor; border-radius: 50%; top: 14px; left: 13px; }
+.settings-search::after { width: 6px; height: 1.5px; background: currentColor; top: 26px; left: 22px; transform: rotate(45deg); }
+.settings-search input { width: 100%; min-height: 42px; padding: 9px 13px 9px 36px; border-radius: 4px; background: var(--settings-surface); color: inherit; border: 1px solid var(--settings-border); font: inherit; box-sizing: border-box; }
+.settings-search input::placeholder { color: var(--settings-muted); }
+.settings-page :focus-visible { outline: 2px solid var(--settings-accent); outline-offset: 2px; }
+.settings-quick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; margin-top: 22px; margin-bottom: 32px; }
+.settings-quick span { color: var(--settings-muted); font-size: 12px; }
+.settings-quick button { background: transparent; border: 0; padding: 6px 0; font-size: 13px; }
+.settings-quick button:hover { text-decoration: underline; text-underline-offset: 4px; }
+.settings-card { border-block: 1px solid var(--settings-border); }
+.settings-card .setp-row + .setp-row, .settings-embedded + .setp-row { border-top: 1px solid var(--settings-border); }
+.settings-embedded { padding: 20px 0; }
+.settings-embedded h3 { margin: 0 0 12px; font-size: 15px; }
+.settings-embedded .providers-panel { overflow: visible; max-height: none; }
+.settings-results { margin-top: 32px; }
+.settings-results p { padding: 12px 15px; }
+.settings-results button { background: transparent; border: 0; width: 100%; text-align: start; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 17px 0; }
+.settings-results button + button { border-top: 1px solid var(--settings-border); }
+.settings-results button span { color: var(--settings-muted); font-size: 12px; }
 
 .setp-row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 18px;
+  padding: 19px 0;
+  min-height: 62px;
 }
+.setp-row select { max-width: 50%; padding: 7px 10px; border: 1px solid var(--settings-border); border-radius: 4px; background: var(--settings-surface); color: inherit; font: inherit; }
 
 .setp-main {
   min-width: 0;
@@ -34,22 +113,60 @@
 }
 
 .setp-label {
-  font-size: 12.5px;
+  font-size: 14px;
+  font-weight: 580;
 }
 
 .setp-hint {
   font-size: 11px;
   line-height: 1.5;
-  color: var(--text-faint, #9aa4b2);
+  color: var(--settings-muted);
+}
+
+.setp-background-controls {
+  min-width: 0;
+  display: grid;
+  justify-items: end;
+  gap: 10px;
+}
+
+.setp-background-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.setp-background-preview {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  min-width: 0;
+  color: var(--text-dim);
+}
+
+.setp-background-preview img {
+  width: 88px;
+  height: 49px;
+  border-radius: 4px;
+  object-fit: cover;
+}
+
+.setp-background-preview span {
+  max-width: 14ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .setp-btn {
   flex: 0 0 auto;
   cursor: pointer;
-  padding: 3px 9px;
-  border-radius: 7px;
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.16));
-  background: transparent;
+  padding: 6px 10px;
+  border-radius: 3px;
+  border: 1px solid var(--settings-border);
+  background: var(--settings-surface);
   color: inherit;
   font-size: 11.5px;
 }
@@ -59,17 +176,20 @@
   cursor: pointer;
   min-width: 62px;
   padding: 3px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.16));
+  border-radius: 3px;
+  border: 1px solid var(--settings-border);
   background: transparent;
-  color: var(--text-faint, #9aa4b2);
+  color: var(--settings-muted);
   font-size: 11.5px;
 }
 
 .setp-switch.on {
-  border-color: #4ac97e;
-  color: #4ac97e;
+  border-color: var(--settings-accent);
+  background: var(--settings-hover);
+  color: var(--settings-text);
 }
+
+.setp-btn:not(:disabled):hover, .setp-switch:not(:disabled):hover { border-color: var(--settings-accent); }
 
 .setp-switch:disabled,
 .setp-btn:disabled {
@@ -85,16 +205,14 @@
   white-space: nowrap;
 }
 
-/* 浏览器设置以 chrome overlay 的形式出现（与书签/历史/下载同一层），
-   不放在 AI 侧栏里——那里是 AI 的专区。 */
-.settings-sheet {
-  width: min(520px, calc(100vw - 80px));
-  margin: 24px auto;
-  border-radius: 12px;
-  background: var(--surface-raised, #232a36);
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
-  padding: 6px;
+@media (max-width: 740px) {
+  .settings-page { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
+  .settings-nav { display: flex; align-items: center; gap: 5px; overflow: auto; padding: 8px 12px; border-inline-end: 0; border-bottom: 1px solid var(--line); }
+  .settings-nav h1 { margin: 0 7px 0 0; padding: 0; border: 0; font-size: 15px; white-space: nowrap; }
+  .settings-nav button { width: auto; margin: 0; white-space: nowrap; }
+  .settings-main { padding: 18px; }
+  .settings-search { flex: 1 1 250px; }
+  .settings-quick { margin: 12px auto 20px; }
 }
 
 .setp-consents {
@@ -109,7 +227,7 @@
   align-items: center;
   gap: 4px;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: 3px;
   font-size: 10.5px;
   font-family: ui-monospace, monospace;
   border: 1px solid var(--border, rgba(255, 255, 255, 0.16));

@@ -24,7 +24,61 @@ export interface TabInfo {
   audioPlaying?: boolean
   /** Tab runs in an in-memory session; nothing is written to history. */
   incognito?: boolean
+  settingsSection?: SettingsSection
 }
+
+export const SETTINGS_SECTIONS = ['browser', 'appearance', 'downloads', 'privacy', 'ai', 'extensions', 'about'] as const
+export type SettingsSection = typeof SETTINGS_SECTIONS[number]
+
+export type StartPageBackgroundMode = 'default' | 'none' | 'custom'
+export const DEFAULT_START_PAGE_BACKGROUND_MODE = 'none'
+
+export interface StartPageBackground {
+  mode: StartPageBackgroundMode
+  custom?: { name: string; src: string }
+}
+
+export type StartPageBackgroundResult =
+  | { ok: true; background: StartPageBackground }
+  | { ok: false; canceled?: boolean; error?: string }
+
+export interface ToolbarPopupAnchor {
+  right: number
+  bottom: number
+}
+
+export type BrowserToolsSide = 'left' | 'right'
+export type DevToolsDock = 'right' | 'bottom'
+export interface DevToolsToolbar {
+  id: number
+  dock: DevToolsDock
+  bounds: ContentBounds
+  splitterBounds: ContentBounds
+  panelSize: number
+}
+
+export interface BrowserMenuState {
+  devToolsDock: DevToolsDock
+  devToolsAvailable: boolean
+  devToolsOpen: boolean
+  zoom: number | null
+  fullscreen: boolean
+  pageAvailable: boolean
+  annotationActive: boolean
+  canReopen: boolean
+  canSplit: boolean
+  splitActive: boolean
+  splitTabs: Array<Pick<TabInfo, 'id' | 'title' | 'url'>>
+  shortcuts: { newTab: string; newTabIncognito: string; reopenClosed: string; find: string; print: string; devtools: string; downloads: string; history: string; bookmarks: string; fullscreen: string }
+}
+
+export type BrowserMenuAction =
+  | 'devtoolsRight' | 'devtoolsBottom'
+  | 'close' | 'newTab' | 'newTabIncognito' | 'reopenClosed'
+  | 'zoomIn' | 'zoomOut' | 'zoomReset' | 'fullscreen'
+  | 'bookmarks' | 'history' | 'downloads' | 'extensions' | 'settings'
+  | 'print' | 'savePdf' | 'find' | 'devtools' | 'screenshot'
+  | 'split' | 'endSplit' | 'annotation' | 'copyMarkdown'
 
 export interface BookmarkRecord { url: string; title: string; favicon?: string; addedAt: number; folder?: string }
 export interface HistoryRecord { url: string; title: string; visitedAt: number; favicon?: string }
@@ -49,6 +103,29 @@ export type MirrorEvent =
   | MirrorSessionEvent
   | MirrorAnnotationEvent
   | MirrorSessionInfoEvent
+  | AgentTaskReportEvent
+
+export interface AgentTaskCheck {
+  tool: string
+  tabId?: number
+  result: 'field-verified' | 'value-mismatch' | 'submission-unverified' | 'unverified' | 'error'
+}
+
+export interface AgentTaskReportEvent {
+  id: number
+  kind: 'task-report'
+  sessionID: string
+  messageID: string
+  partID: string
+  ts: number
+  state: 'proposed' | 'confirmed' | 'stopped' | 'incomplete' | 'failed'
+  checks: AgentTaskCheck[]
+  pendingSubmissionId?: string
+  submissionReviewed?: true
+  observations: number
+  tabs: number[]
+  omitted: number
+}
 
 export interface MirrorTextEvent {
   id: number
@@ -204,7 +281,13 @@ export interface AgentTask {
   id: string
   text: string
   paused: boolean
+  tabId?: number
+  lastTool?: string
+  submissionUnverified?: boolean
   running?: true
   backgroundSessionId?: string
   handoff?: AgentHumanStep
+  handoffBlocked?: 'changed' | 'closed'
+  revisionStatus?: 'confirming' | 'needs-detail' | 'ready'
+  stoppedAt?: { tool?: string; resultUnverified: boolean }
 }

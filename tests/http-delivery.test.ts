@@ -37,8 +37,12 @@ beforeEach(async () => {
       if (!options?.background) activeTab = 8
       return { id: 8 }
     } } as unknown as TabManager,
-    executeTool: async () => {
+    executeTool: async (name, args, _signal, options) => {
       await Promise.resolve()
+      if (name === 'new_tab') {
+        opened.push({ url: String(args.url), background: options?.openInBackground })
+        if (!options?.openInBackground) activeTab = 8
+      }
       return { content: [{ type: 'text', text: currentCaller() }] }
     },
     onUserActivity: () => { userActions++ }

@@ -3,9 +3,11 @@ import {
   BrowserWindow,
   clipboard,
   dialog,
+  globalShortcut,
   ipcMain,
   Menu,
   nativeTheme,
+  screen,
   session,
   shell,
   type MenuItemConstructorOptions,
@@ -19,6 +21,7 @@ import os from 'node:os'
 import crypto from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import { TabManager, type PageContextMenuInfo, type Tab } from './tabs'
+import { createToolbarPopup } from './toolbar-popup'
 import { BrowserDataStore } from './browser-data'
 import { DownloadManager } from './downloads'
 import { PartialDownloadStore } from './download-partials'
@@ -41,13 +44,20 @@ import {
   type AnnotationSubmitPayload
 } from './annotations'
 import { cobrowseDir, removeEndpoint, writeEndpoint } from '../shared/endpoint'
+import { PANEL_AGENT_CALLER_PREFIX, PANEL_CODEX_CALLER_PREFIX } from '../shared/caller-id'
+import { allowsCodexRoundRead, automaticallyAllowsCodexTool, browserInspectionExpression, externalBrowserPermissionProfile,
+  isBrowserPermissionProfile, isCodexBrowserPermissionLevel, type BrowserPermissionProfile,
+  type CodexBrowserPermissionLevel } from '../shared/codex-browser-permissions'
 import { AssetStore } from './assets'
-import { normalizeBinding, validateBinding } from '../shared/hotkeys'
+import { decodeStartPageBackground, readStartPageBackground, saveStartPageBackground } from './start-page-background'
+import { normalizeBinding, parseBinding, validateBinding } from '../shared/hotkeys'
 import {
   DEFAULT_SHORTCUTS,
+  BROWSER_MENU_KEYS,
   bindingConflicts,
   effectiveShortcuts,
   isShortcutAction,
+  sameShortcut,
   shortcutLabel,
   validateShortcuts
 } from '../shared/shortcuts'
@@ -64,6 +74,7 @@ import {
   saveSession,
   saveShortcuts,
   saveTheme,
+  saveDevToolsDock,
   type AgentConfig,
   type ThemeSetting
 } from './settings'
@@ -78,6 +89,7 @@ import {
 } from './agent/providers'
 import { SessionBus } from './session-bus'
 import { AgentRuntime } from './agent/runtime'
+import { testProvider } from './agent/provider-test'
 import { BackgroundSessionRunner, sessionCallerId } from './agent/session-runner'
 import { createSkillToolHandlers } from './agent/skill-tools'
 import { FeatureHost } from './features/host'
@@ -116,6 +128,8 @@ import {
   setToolModel,
   syncModelToGlobal
 } from './integrations/agents'
+import { DEEPSEEK_HARNESS, harnessBridge, harnessLaunch, harnessSessionDir, listHarnessSessions,
+  readHarnessLog, runHarnessTurn } from './integrations/deepseek-harness'
 import {
   claudeLineMessages,
   codexLineMessages,
@@ -134,10 +148,12 @@ import {
 import { resolveAddress } from '../shared/url'
 import { SEARCH_ENGINES, searchUrl, type SearchEngine } from '../shared/search'
 import { isTrustedImportedHost } from '../shared/trusted-hosts'
-import type { AgentTask, ChatSendResult, ContentBounds } from '../shared/protocol'
+import type { AgentTask, BrowserMenuAction, BrowserMenuState, BrowserToolsSide, ChatSendResult, ContentBounds, DevToolsDock, StartPageBackground, StartPageBackgroundResult, ToolbarPopupAnchor } from '../shared/protocol'
+import { DEFAULT_START_PAGE_BACKGROUND_MODE, SETTINGS_SECTIONS, type SettingsSection } from '../shared/protocol'
 import { isLlmProtocol } from '../shared/llm'
 import { duplexShimEnv, ensureOpenShim, extractHttpUrl } from './open-shim'
 import { CollaborationCoordinator, currentCaller, PAGE_READ_TOOLS, withCaller } from './collaboration'
+import { ForegroundInputQueue, ForegroundObservation, type ForegroundPageInput } from './foreground-input'
 import { configurePlaywright, closePlaywright } from './playwright-browser'
 import { setIoLogger } from './cdp'
 import { printPage, savePageAsPdf, suggestedPdfName, type PrintableContents } from './printing'
@@ -511,6 +527,9 @@ function attachChallengeWatch(): void {
         /* window closing */
       }
     })
+    wc.on('did-start-navigation', (details) => {
+      if (details.isMainFrame) documentGeneration.set(wc, (documentGeneration.get(wc) ?? 0) + 1)
+    })
     wc.on('destroyed', () => challengeContents.delete(wc.id))
   })
 }
@@ -646,6 +665,7 @@ function logLine(msg: string): void {
 }
 
 let win: BrowserWindow | null = null
+let favorites: { window: BrowserWindow; tabId: number | null } | null = null
 let tabs: TabManager | null = null
 let httpServer: RunningHttpServer | null = null
 /** 通用功能插件宿主（start 时装配；macOS 窗口重建后重新激活）。 */
@@ -697,12 +717,33 @@ function scheduleFeaturesChanged(): void {
 let currentPanelMode: 'opencode' | 'agent' | 'external' = 'agent'
 /** Per-tab annotation-mode state (mirrors each page overlay's own toggle). */
 const annotationTabState = new Map<number, boolean>()
-/** Last trusted human input per tab (timestamps only; drives the new_tab guard). */
+/** Last trusted human input per tab. */
 const lastHumanActivityAt = new Map<number, number>()
 const HUMAN_BUSY_MS = 2000
+const foregroundInput = new ForegroundInputQueue()
+const foregroundObservations = new WeakMap<Tab, ForegroundObservation>()
+const FOREGROUND_TOOLS = new Set(['click_at', 'dblclick', 'hover', 'drag', 'press', 'switch_tab'])
+const FOREGROUND_OBSERVATIONS = new Set(['snapshot', 'query', 'get_html', 'screenshot'])
+
+function humanBusyOnTab(tabId: number | null | undefined): boolean {
+  return tabId != null && (annotationTabState.get(tabId) === true ||
+    Date.now() - (lastHumanActivityAt.get(tabId) ?? 0) < HUMAN_BUSY_MS)
+}
+
+function foregroundObservation(tab: Tab): ForegroundObservation {
+  let observation = foregroundObservations.get(tab)
+  if (!observation) {
+    const state = new ForegroundObservation()
+    foregroundObservations.set(tab, state)
+    tab.view.on('bounds-changed', () => state.advance())
+    observation = state
+  }
+  return observation
+}
 /** elementCount by annotationId, attached to the submit-result ack. */
 const annotationElementCounts = new Map<string, number>()
 let lastActiveTabId: number | null = null
+let foregroundSelectionRevision = 0
 
 /** Locate the tab whose WebContents sent an overlay event. */
 function findTabIdBySender(sender: WebContents): number | null {
@@ -738,36 +779,177 @@ function emitBrowserData(): void {
 
 // script-execution confirmation round trip (run_skill_script → renderer dialog);
 // module scope so both the agent wiring and the IPC handlers can reach it
-const pendingConfirms = new Map<number, { resolve: (ok: boolean) => void; owner: string }>()
+const pendingConfirms = new Map<number, { resolve: (ok: boolean) => void; owner: string; allowRoundRead?: boolean }>()
+// Each panel-launched Codex turn gets a new bridge caller ID.
+const panelCodexReadGrants = new Set<string>()
+const browserPermissionLevels = new Map<BrowserPermissionProfile, CodexBrowserPermissionLevel>()
+const browserPermissionLabels = { codex: 'Codex', claude: 'Claude Code', gemini: 'Gemini CLI', qwen: 'Qwen Code',
+  [DEEPSEEK_HARNESS]: 'DeepSeek Harness' }
+const HIGH_RISK_TTL_MS = 15 * 60_000
+interface HighRiskGrant {
+  tabId: number
+  origin: string
+  contents: WebContents
+  expiresAt: number
+  dispose: () => void
+}
+const highRiskGrants = new Map<BrowserPermissionProfile, HighRiskGrant>()
+const pendingHighRisk = new Set<BrowserPermissionProfile>()
+let highRiskEpoch = 0
+
+function browserProfile(caller: string): BrowserPermissionProfile {
+  if (caller === 'builtin' || caller.startsWith('builtin:')) return 'builtin'
+  if (caller.startsWith(PANEL_CODEX_CALLER_PREFIX)) return 'codex'
+  if (caller.startsWith(PANEL_AGENT_CALLER_PREFIX)) return externalBrowserPermissionProfile(caller.split(':')[1])
+  return 'external'
+}
+
+function browserPermissionLevel(profile: BrowserPermissionProfile): CodexBrowserPermissionLevel {
+  return highRiskGrants.has(profile) ? 'dangerous' : browserPermissionLevels.get(profile) ?? 'minimal'
+}
+
+function publishBrowserPermission(profile: BrowserPermissionProfile): void {
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+    win.webContents.send('agents:browser-permission-changed', profile, browserPermissionLevel(profile))
+  }
+}
+
+function revokeHighRisk(profile: BrowserPermissionProfile): void {
+  const grant = highRiskGrants.get(profile)
+  if (!grant) return
+  highRiskGrants.delete(profile)
+  grant.dispose()
+  publishBrowserPermission(profile)
+}
+
+function highRiskGrantFor(profile: BrowserPermissionProfile, tabId: number | undefined,
+  currentUrl: string | undefined, destination: string | undefined): HighRiskGrant | undefined {
+  const grant = highRiskGrants.get(profile)
+  if (!grant || grant.tabId !== tabId || grant.contents.isDestroyed() || Date.now() >= grant.expiresAt ||
+      accessOrigin(currentUrl) !== grant.origin || (destination && accessOrigin(destination) !== grant.origin)) return
+  return grant
+}
+
+async function enableHighRisk(profile: BrowserPermissionProfile): Promise<boolean> {
+  if (!win || win.isDestroyed() || isAiPaused() || pendingHighRisk.has(profile)) return false
+  const tabId = tabs?.activeId
+  const contents = activePageWebContents()
+  const url = contents?.getURL()
+  const origin = accessOrigin(url)
+  if (tabId == null || !contents || !origin) return false
+  const epoch = highRiskEpoch
+  pendingHighRisk.add(profile)
+  try {
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'warning',
+      title: mt('ext.browserPermission.dangerous'),
+      message: mt('ext.dangerousConfirmTitle', { origin }),
+      detail: mt('ext.dangerousConfirmDetail'),
+      buttons: [mt('common.cancel'), mt('ext.dangerousConfirmButton')],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true
+    })
+    if (response !== 1 || highRiskEpoch !== epoch || isAiPaused() || tabs?.activeId !== tabId ||
+        contents.isDestroyed() || contents.getURL() !== url) return false
+    revokeHighRisk(profile)
+    const revoke = (): void => revokeHighRisk(profile)
+    const onNavigate = (_event: unknown, nextUrl: string): void => {
+      if (accessOrigin(nextUrl) !== origin) revoke()
+    }
+    const timer = setTimeout(revoke, HIGH_RISK_TTL_MS)
+    timer.unref()
+    contents.on('did-navigate', onNavigate)
+    contents.once('destroyed', revoke)
+    highRiskGrants.set(profile, {
+      tabId, contents, origin, expiresAt: Date.now() + HIGH_RISK_TTL_MS,
+      dispose: () => {
+        clearTimeout(timer)
+        contents.removeListener('did-navigate', onNavigate)
+        contents.removeListener('destroyed', revoke)
+      }
+    })
+    panelCodexReadGrants.clear()
+    publishBrowserPermission(profile)
+    return true
+  } finally {
+    pendingHighRisk.delete(profile)
+  }
+}
 let confirmSeq = 0
 const confirmScript = (payload: {
   command: string
   cwd: string
   skill: string
   tool?: string
-  kind?: 'write' | 'command' | 'script'
+  kind?: 'write' | 'command' | 'script' | 'browser'
   preview?: string
-}): Promise<boolean> =>
+  allowRoundRead?: boolean
+}, signal?: AbortSignal): Promise<boolean> =>
   new Promise((resolve) => {
+    if (!win || win.isDestroyed() || signal?.aborted) { resolve(false); return }
     const id = ++confirmSeq
-    pendingConfirms.set(id, { resolve, owner: currentCaller() })
-    win?.webContents.send('agent:confirm-request', {
-      id,
-      ...payload,
-      command: withSensitiveHint(payload.command),
-      expiresAt: Date.now() + 120_000
-    })
-    setTimeout(() => {
+    const dismiss = (state: 'stopped' | 'expired'): void => {
       if (pendingConfirms.delete(id)) {
-        resolve(false)
+        finish(false)
         try {
-          win?.webContents.send('agent:confirm-cancel', { id })
+          win?.webContents.send('agent:confirm-cancel', { id, state })
         } catch {
           /* window is going away */
         }
       }
-    }, 120_000)
+    }
+    const cancel = (): void => dismiss('stopped')
+    const timer = setTimeout(() => dismiss('expired'), 120_000)
+    const finish = (approved: boolean): void => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', cancel)
+      resolve(approved)
+    }
+    pendingConfirms.set(id, { resolve: finish, owner: currentCaller(), allowRoundRead: payload.allowRoundRead })
+    signal?.addEventListener('abort', cancel, { once: true })
+    try {
+      win.webContents.send('agent:confirm-request', {
+        id,
+        ...payload,
+        command: withSensitiveHint(payload.command),
+        expiresAt: Date.now() + 120_000
+      })
+    } catch {
+      cancel()
+    }
   })
+
+async function approveBrowserCall(
+  name: string, args: Record<string, unknown>, signal: AbortSignal,
+  tabId?: number, currentUrl?: string, destination?: string, elevated = false
+): Promise<boolean> {
+  const caller = currentCaller()
+  const panelCodex = caller.startsWith(PANEL_CODEX_CALLER_PREFIX)
+  const panelAgent = caller.startsWith(PANEL_AGENT_CALLER_PREFIX)
+  const profile = browserProfile(caller)
+  if (automaticallyAllowsCodexTool(elevated ? 'dangerous' : browserPermissionLevels.get(profile) ?? 'minimal', name, args)) return true
+  const allowRoundRead = (panelCodex || panelAgent) && profile !== 'external' && allowsCodexRoundRead(name)
+  if (allowRoundRead && panelCodexReadGrants.has(caller)) return true
+  const target = tabId == null ? '' : mt('permission.browserTarget', {
+    n: tabId, origin: accessOrigin(currentUrl) ?? '—'
+  })
+  const origin = accessOrigin(destination)
+  const source = profile === 'builtin' ? mt('panel.builtin')
+    : profile === 'external' ? mt('ext.sharedBrowserPermission') : browserPermissionLabels[profile]
+  const command = [`${source} · ${name}`, target, origin && mt('permission.browserDestination', { origin })]
+    .filter(Boolean).join('\n')
+  const parameters = JSON.stringify(args, null, 2)
+  return confirmScript({
+    command, cwd: '', skill: mt('permission.browserSingleCall'), kind: 'browser', tool: name,
+    allowRoundRead,
+    preview: parameters.length > 1600 ? parameters.slice(0, 1600) + '…' : parameters
+  }, signal)
+}
+
+function browserApprovalDenied(): Awaited<ReturnType<ToolExecutor>> {
+  return { isError: true, content: [{ type: 'text', text: mt('permission.browserDenied') }] }
+}
 const skillHandlers = createSkillToolHandlers(confirmScript)
 /** 站点权限工具：内置 agent 专用；放宽高危类别时会走 confirmScript 让用户点头。 */
 const permHandlers = createSitePermissionHandlers(confirmScript, () => permissions)
@@ -974,39 +1156,38 @@ function watchTick(state: AgentWatchState): void {
       state.lastSize = 0
     }
     if (st.size > state.lastSize) {
-      const fd = fs.openSync(state.file, 'r')
-      let text = ''
-      try {
-        const len = st.size - state.lastSize
-        const buf = Buffer.alloc(len)
-        const n = fs.readSync(fd, buf, 0, len, state.lastSize)
-        text = buf.subarray(0, n).toString('utf8')
-      } finally {
-        fs.closeSync(fd)
+      const messages = state.kind === DEEPSEEK_HARNESS ? (() => {
+        const tail = readHarnessLog(state.file, state.lastSize, st.size - state.lastSize)
+        state.lastSize += tail.bytesRead
+        return tail.messages
+      })() : (() => {
+        const fd = fs.openSync(state.file, 'r')
+        try {
+          const buf = Buffer.alloc(st.size - state.lastSize)
+          const n = fs.readSync(fd, buf, 0, buf.length, state.lastSize)
+          const cut = buf.subarray(0, n).lastIndexOf(10)
+          if (cut < 0) return []
+          state.lastSize += cut + 1
+          return parseTranscriptChunk(state.kind, buf.subarray(0, cut + 1).toString('utf8'))
+        } finally { fs.closeSync(fd) }
+      })()
+      for (const m of messages) {
+        const key = `${m.role}\u0000${m.ts}\u0000${m.text}`
+        if (state.emitted.has(key)) continue
+        state.emitted.add(key)
+        if (
+          m.role === 'user' &&
+          pendingUserEcho &&
+          m.text === pendingUserEcho.text &&
+          m.ts >= pendingUserEcho.since - 15_000
+        ) {
+          pendingUserEcho = null
+          continue
+        }
+        if (currentPanelMode === 'external') win?.webContents.send('mirror:event', transcriptToMirrorEvent(m, state.sessionID))
       }
-      const cut = text.lastIndexOf('\n')
-      if (cut >= 0) {
-        const complete = text.slice(0, cut + 1)
-        state.lastSize += Buffer.byteLength(complete, 'utf8')
-        for (const m of parseTranscriptChunk(state.kind, complete)) {
-          const key = `${m.role}\u0000${m.ts}\u0000${m.text}`
-          if (state.emitted.has(key)) continue
-          state.emitted.add(key)
-          if (
-            m.role === 'user' &&
-            pendingUserEcho &&
-            m.text === pendingUserEcho.text &&
-            m.ts >= pendingUserEcho.since - 15_000
-          ) {
-            // the CLI transcript echoed a message we already showed optimistically
-            pendingUserEcho = null
-            continue
-          }
-          if (currentPanelMode === 'external') win?.webContents.send('mirror:event', transcriptToMirrorEvent(m, state.sessionID))
-        }
-        if (state.emitted.size > 5000) {
-          state.emitted = new Set(Array.from(state.emitted).slice(-2500))
-        }
+      if (state.emitted.size > 5000) {
+        state.emitted = new Set(Array.from(state.emitted).slice(-2500))
       }
     }
     state.tailErrors = 0
@@ -1044,6 +1225,7 @@ function externalSessionTitle(
 ): string {
   if (!tool.sessionsDir) return ''
   try {
+    if (tool.kind === DEEPSEEK_HARNESS) return listHarnessSessions(tool.sessionsDir, sessionId)[0]?.title ?? ''
     const list =
       tool.kind === 'codex'
         ? listCodexSessions(tool.sessionsDir)
@@ -1061,6 +1243,17 @@ function externalSessionTitle(
   }
 }
 
+function readExternalTranscript(kind: string, file: string): TranscriptMessage[] {
+  switch (kind) {
+    case 'codex': return readCodexSession(file)
+    case 'claude': return readClaudeSession(file)
+    case 'gemini':
+    case 'qwen': return readGeminiSession(file)
+    case DEEPSEEK_HARNESS: return readHarnessLog(file).messages
+    default: return readCustomSession(file)
+  }
+}
+
 /** Open a transcript file: reset the panel, stream history, then tail live. */
 function openExternalSession(
   tool: { id: string; kind: string; sessionsDir?: string },
@@ -1073,6 +1266,19 @@ function openExternalSession(
   const rootWithSep = resolvedRoot.endsWith(path.sep) ? resolvedRoot : resolvedRoot + path.sep
   if (resolvedFile !== resolvedRoot && !resolvedFile.startsWith(rootWithSep)) {
     return { ok: false, error: mt('app.invalidPath') }
+  }
+  const harness = tool.kind === DEEPSEEK_HARNESS
+  let harnessLog: ReturnType<typeof readHarnessLog> | undefined
+  if (harness) {
+    try {
+      const actualRoot = fs.realpathSync(root)
+      const actualFile = fs.realpathSync(resolvedFile)
+      if (!actualFile.startsWith(actualRoot + path.sep) || !listHarnessSessions(root, sessionId).some(s => s.file === resolvedFile)) {
+        return { ok: false, error: mt('app.invalidPath') }
+      }
+      harnessLog = readHarnessLog(resolvedFile)
+      if (harnessLog.header?.id !== sessionId) return { ok: false, error: mt('app.invalidPath') }
+    } catch { return { ok: false, error: mt('app.invalidPath') } }
   }
   stopAgentWatch()
   externalSelectionSeq++
@@ -1088,16 +1294,10 @@ function openExternalSession(
   } catch {
     /* ignore */
   }
-  const msgs =
-    tool.kind === 'codex'
-      ? readCodexSession(file)
-      : tool.kind === 'claude'
-        ? readClaudeSession(file)
-        : tool.kind === 'gemini' || tool.kind === 'qwen'
-          ? readGeminiSession(file)
-          : readCustomSession(file)
+  const msgs = harnessLog?.messages ?? readExternalTranscript(tool.kind, file)
+  if (harnessLog) baseline = harnessLog.bytesRead
   // real session title from transcript metadata; file basename only as fallback
-  const title = externalSessionTitle(tool, String(sessionId), resolvedFile) || path.basename(file)
+  const title = harnessLog?.title || externalSessionTitle(tool, String(sessionId), resolvedFile) || path.basename(file)
   currentExternalSession.title = title
   emitExternalState()
   if (currentPanelMode === 'external') win?.webContents.send(
@@ -1229,8 +1429,7 @@ function stopExternalChildren(toolId?: string): number {
   return killed
 }
 
-/** A user message (panel / built-in agent / external session) resumes after an emergency stop. */
-function maybeResumeAi(): void {
+function continueEmergencyTasks(): void {
   if (resumeAi()) {
     mirror.setInjectionPaused(false)
     saveAiPaused(false)
@@ -1239,7 +1438,53 @@ function maybeResumeAi(): void {
     } catch {
       /* window is going away */
     }
-    logLine('[takeover] AI resumed by user action')
+    logLine('[takeover] Continued via task button')
+  }
+  agentRuntime?.continueAfterEmergency()
+  parallelRunnerRef?.continueAfterEmergency()
+}
+
+function emergencyStop(via: string): void {
+  if (!pauseAi()) return
+  highRiskEpoch++
+  for (const profile of highRiskGrants.keys()) revokeHighRisk(profile)
+  panelCodexReadGrants.clear()
+  mirror.setInjectionPaused(true)
+  const tasks = listBuiltinTasks().length
+  const aborted = abortOperation()
+  agentRuntime?.abortForEmergency()
+  parallelRunnerRef?.abortAll()
+  const killed = stopExternalChildren()
+  const confirms = denyAllPendingConfirms()
+  const dropped = mirror.clearInjections()
+  saveAiPaused(true)
+  hideAllVisuals(tabs?.getActive() ?? null)
+  if (win && !win.isDestroyed()) {
+    win.webContents.send('emergency:stop', { via, aborted, killed, dropped, tasks })
+    win.webContents.send('emergency:state', { paused: true })
+    win.webContents.send('agent:confirm-cancel', {})
+  }
+  logLine(`[takeover] via ${via} (aborted=${aborted}, killed=${killed}, confirms=${confirms}, sends-dropped=${dropped}, held-tasks=${tasks})`)
+}
+
+let systemEmergencyKeys: string[] = []
+
+function registerSystemEmergencyKeys(keys: string[]): void {
+  for (const key of systemEmergencyKeys) globalShortcut.unregister(key)
+  systemEmergencyKeys = []
+  for (const key of keys) {
+    const binding = parseBinding(key)
+    // Keep bare keys such as F2 local so they stay available in other apps.
+    if (!binding || !(binding.ctrl || binding.alt || binding.shift || binding.meta)) continue
+    try {
+      if (globalShortcut.register(key, () => emergencyStop('system-hotkey'))) {
+        systemEmergencyKeys.push(key)
+        continue
+      }
+    } catch {
+      // This binding remains usable in the window when Electron cannot register it.
+    }
+    logLine(`[takeover] System shortcut unavailable: ${key}`)
   }
 }
 
@@ -1276,6 +1521,59 @@ function duplexLaunchOptions(kind: string): {
   }
 }
 
+function launchHarnessTurn(message: string, resume?: { id: string; cwd: string }): Promise<{ ok: boolean; title?: string; error?: string }> {
+  const selection = externalSelectionSeq
+  const root = harnessSessionDir()
+  let cwd = resume?.cwd
+  const plan = harnessLaunch()
+  let child: ReturnType<typeof spawn>
+  try {
+    if (!cwd) {
+      const workspace = path.join(app.getPath('documents'), 'deepseek-harness', 'default-workspace')
+      cwd = fs.existsSync(workspace) ? workspace : path.join(app.getPath('userData'), 'deepseek-workspace')
+      fs.mkdirSync(cwd, { recursive: true })
+    }
+    const env: NodeJS.ProcessEnv = { ...process.env, DSH_HOME: path.dirname(root) }
+    if (plan.desktop) env.ELECTRON_RUN_AS_NODE = '1'
+    child = spawn(plan.file, plan.args, { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+  } catch { return Promise.resolve({ ok: false, error: mt('app.toolUnavailable', { name: 'DeepSeek Harness' }) }) }
+  const live = trackChild(child, DEEPSEEK_HARNESS)
+  if (!child.stdin || !child.stdout) {
+    killChildTree(child)
+    return Promise.resolve({ ok: false, error: mt('app.toolUnavailable', { name: 'DeepSeek Harness' }) })
+  }
+  const authorization = new AbortController()
+  void live.settled.then(() => authorization.abort())
+  return new Promise(resolve => {
+    let openedId: string | undefined
+    const turn = runHarnessTurn({ stdin: child.stdin!, stdout: child.stdout! }, {
+      cwd, sessionId: resume?.id, message, server: harnessBridge(bridgeCjsPath()),
+      authorize: title => live.killed || isAiPaused() ? Promise.resolve(false) : confirmScript({
+        command: title, kind: 'command', cwd, skill: 'DeepSeek Harness'
+      }, authorization.signal),
+      onOpen: id => {
+        if (live.killed || isAiPaused()) throw new Error(mt('app.cancelledStop'))
+        if (!resume && selection === externalSelectionSeq) {
+          const file = listHarnessSessions(root, id)[0]?.file
+          if (!file) throw new Error(mt('app.sessionDirMissing'))
+          const result = openExternalSession({ id: DEEPSEEK_HARNESS, kind: DEEPSEEK_HARNESS, sessionsDir: root }, id, file)
+          if (!result.ok) throw new Error(result.error)
+          resolve(result)
+        } else resolve({ ok: true })
+        openedId = id
+      }
+    })
+    void turn.catch(error => {
+      const message = live.killed ? mt('app.cancelledStop') : String(error instanceof Error ? error.message : error)
+      resolve({ ok: false, error: message })
+      if (!live.killed && openedId && currentExternalSession?.toolId === DEEPSEEK_HARNESS && currentExternalSession.sessionId === openedId) {
+        win?.webContents.send('mirror:event', externalEvent({ kind: 'session', status: 'error',
+          sessionID: `${DEEPSEEK_HARNESS}:${openedId}`, error: message, ts: Date.now() }))
+      }
+    }).finally(() => authorization.abort())
+  })
+}
+
 /** Spawn a headless CLI run that starts a brand-new session (generalized). */
 function startExternalSessionSpawn(
   tool: { id?: string; kind: string; command?: string },
@@ -1290,7 +1588,7 @@ function startExternalSessionSpawn(
       cwd: plan.cwd,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: duplexShimEnv(ensureOpenShim())
+      env: duplexShimEnv(ensureOpenShim(), { ...process.env, DUPLEX_PANEL_AGENT: tool.kind })
     })
   } catch (e) {
     return { ok: false, error: `启动失败：${(e as Error)?.message ?? String(e)}` }
@@ -1332,7 +1630,7 @@ function resumeExternalSessionSpawn(
       cwd: plan.cwd,
       windowsHide: true,
       stdio: ['pipe', 'ignore', 'pipe'],
-      env: duplexShimEnv(ensureOpenShim())
+      env: duplexShimEnv(ensureOpenShim(), { ...process.env, DUPLEX_PANEL_AGENT: tool.kind })
     })
   } catch (e) {
     return { ok: false, error: `启动失败：${(e as Error)?.message ?? String(e)}` }
@@ -1386,8 +1684,8 @@ function resumeExternalSessionSpawn(
 function sendToCurrentExternalSession(
   toolId: string,
   message: string,
-  opts?: { expectedSessionId?: string; userInitiated?: boolean }
-): { ok: boolean; error?: string } {
+  opts?: { expectedSessionId?: string }
+): { ok: boolean; error?: string } | Promise<{ ok: boolean; error?: string }> {
   const tool = findAgentTool(String(toolId))
   if (!tool) return { ok: false, error: mt('app.toolMissing') }
   const cur = currentExternalSession
@@ -1400,7 +1698,14 @@ function sendToCurrentExternalSession(
   if (liveChildren.size > 0) {
     return { ok: false, error: mt('app.taskRunning') }
   }
-  if (opts?.userInitiated !== false) maybeResumeAi()
+  if (isAiPaused()) return { ok: false, error: mt('app.aiPausedBanner') }
+  if (tool.kind === DEEPSEEK_HARNESS) {
+    try {
+      const { header } = readHarnessLog(cur.file, 0, 64 * 1024, 1)
+      if (!header || header.id !== cur.sessionId) return { ok: false, error: mt('app.invalidPath') }
+      return launchHarnessTurn(msg, { id: header.id, cwd: header.cwd })
+    } catch { return { ok: false, error: mt('app.invalidPath') } }
+  }
   const meta = readSessionMeta(tool.kind, cur.file)
   const cliSessionId = meta.cliSessionId ?? path.basename(cur.file, '.jsonl')
   const spawnResult = resumeExternalSessionSpawn(
@@ -1539,7 +1844,8 @@ async function start(): Promise<void> {
     (rows) => {
       if (win && !win.isDestroyed()) win.webContents.send('downloads:update', rows)
     },
-    () => loadSettings().confirmBeforeDownload,
+    (contents) => Array.from(highRiskGrants.values()).some(grant => grant.contents === contents) ||
+      loadSettings().confirmBeforeDownload,
     // 跨重启续传：Chromium 的 resume() 出了进程就失效，这里自己记半成品
     new PartialDownloadStore(cobrowseDir())
   )
@@ -1570,6 +1876,7 @@ async function start(): Promise<void> {
   logLine(`[duplex] theme source: ${settings.theme}`)
   nativeTheme.on('updated', () => applyWindowBackground())
   setupIpc()
+  registerSystemEmergencyKeys(settings.emergencyStopKeys)
   createWindow()
 
   // restore the previously connected session (panel shows its context)
@@ -1593,13 +1900,7 @@ async function start(): Promise<void> {
     getSearchEngine: () => loadSettings().searchEngine,
     // A new tab is shown to the human unless they are actively using the
     // current page (fresh trusted input) or are annotating on it.
-    isHumanBusy: () => {
-      const active = tabs?.activeId
-      if (active == null) return false
-      if (annotationTabState.get(active)) return true
-      const last = lastHumanActivityAt.get(active) ?? 0
-      return Date.now() - last < HUMAN_BUSY_MS
-    }
+    isHumanBusy: () => foregroundInput.active || humanBusyOnTab(tabs?.activeId)
   })
   const executeWithWake: ToolExecutor = async (name, args, taskSignal, options) => {
     taskSignal?.throwIfAborted()
@@ -1610,7 +1911,7 @@ async function start(): Promise<void> {
         content: [
           {
             type: 'text',
-            text: '已急停挂起：暂时不接受任何 AI 操作。请停止动作，等待用户恢复（发送消息或点击「恢复」继续）。不要重试。'
+            text: '已急停：请等待用户点击「继续任务」。不要重试。'
           }
         ]
       }
@@ -1622,6 +1923,8 @@ async function start(): Promise<void> {
     if (featureTool) {
       const featureAc = beginOperation({ owner: caller, mutates: true }, taskSignal)
       try {
+        if (!await approveBrowserCall(name, args, featureAc.signal)) return browserApprovalDenied()
+        featureAc.signal.throwIfAborted()
         return await runInOperation(featureAc, () => featureHost!.runTool(name, args))
       } finally {
         endOperation(featureAc)
@@ -1629,73 +1932,104 @@ async function start(): Promise<void> {
     }
     if (name === 'resume_tab') {
       try {
+        const requested = typeof args.tabId === 'number' ? args.tabId : undefined
+        if (requested != null && !tabs?.getTab(requested)) throw new Error('指定的标签页已关闭或不可用。')
         const targetId = collaboration.resolveTab(
           caller,
-          typeof args.tabId === 'number' ? args.tabId : undefined,
-          tabs?.activeId ?? null
+          requested,
+          tabs?.activeId ?? null,
+          false
         )
-        collaboration.resume(targetId, true)
-        return { content: [{ type: 'text', text: JSON.stringify({ tabId: targetId, resumed: true }) }] }
+        const target = tabs?.getTab(targetId)
+        if (!target || target.settings) throw new Error('任务标签页已关闭或不可用。')
+        const operation = beginOperation({ owner: caller, tabId: targetId, mutates: true }, taskSignal)
+        try {
+          if (!await approveBrowserCall(name, args, operation.signal, targetId, tabUrlOf(targetId))) return browserApprovalDenied()
+          operation.signal.throwIfAborted()
+          if (tabs?.getTab(targetId) !== target) throw new Error('任务标签页已关闭或不可用。')
+          collaboration.resume(targetId, true)
+          collaboration.bind(caller, targetId)
+          return { content: [{ type: 'text', text: JSON.stringify({ tabId: targetId, resumed: true }) }] }
+        } finally {
+          endOperation(operation)
+        }
       } catch (e) {
         return { isError: true, content: [{ type: 'text', text: (e as Error)?.message ?? String(e) }] }
       }
     }
     const tabScoped = !['list_tabs', 'new_tab'].includes(name)
+    const mutates = !PAGE_READ_TOOLS.has(name) || (name === 'get_console' && args.clear === true)
     let tabId: number | undefined
     try {
       if (tabScoped) {
-        // 本地小模型经常把 tabId 写成 0 / 已关闭的标签，甚至凭空编号。
-        // 这不是"错误用法"而是能力限制：回落到底层绑定或当前活动标签，
-        // 比直接失败有用得多（原来会报"任务标签 0 已关闭"然后整轮白跑）。
         const requested = typeof args.tabId === 'number' ? args.tabId : undefined
-        const usable = requested != null && tabs?.getTab(requested) ? requested : undefined
-        if (options?.strictTab && requested != null && usable == null) {
-          throw new Error(`执行上一步操作的标签页 ${requested} 已关闭，无法核对页面结果。`)
+        const requestedTab = requested == null ? undefined : tabs?.getTab(requested)
+        if (requestedTab?.settings) throw new Error('Duplex 设置标签由用户操作。')
+        const usable = requestedTab ? requested : undefined
+        if (requested != null && usable == null) {
+          throw new Error(`指定的标签页 ${requested} 不可用。请先查看标签页列表并确认目标。`)
         }
-        tabId = collaboration.resolveTab(caller, usable, tabs?.activeId ?? null)
+        tabId = collaboration.resolveTab(caller, usable, tabs?.activeId ?? null, false)
+        if (tabs?.getTab(tabId)?.settings) throw new Error('请先选择一个网页标签。')
         if (!tabs?.getTab(tabId)) {
           throw new Error(`任务绑定的标签页 ${tabId} 已关闭或不可用。请明确选择其他标签页，或用 new_tab 打开新页面。`)
         }
-        // 人机验证页上 AI 必须停手：不猜、不试、不绕，交给用户。
-        // 用**实时判定**而不是启动时打的标记：用户手动通过验证后（页面跳走），
-        // 下一次调用就应该正常放行；粘住的标记会永久锁死这个标签。
-        const contents = tabs?.getTab(tabId)?.view.webContents
-        // 导航类工具必须放行：否则 AI 连"离开挑战页"都做不到，会被永远困住。
-        const CHALLENGE_SAFE_TOOLS = new Set([
-          'navigate',
-          'new_tab',
-          'switch_tab',
-          'close_tab',
-          'list_tabs',
-          'resume_tab'
-        ])
-        if (!CHALLENGE_SAFE_TOOLS.has(name) && !PAGE_READ_TOOLS.has(name) && contents) {
-          const live = detectChallenge(await challengeSignalsFor(contents))
-          if (shouldPauseAgent(live)) {
-            challengeContents.add(contents.id)
-            return {
-              isError: true,
-              content: [
-                {
-                  type: 'text',
-                  text: '这个页面要求人工验证（人机验证/挑战页）。AI 已暂停：请告知用户在浏览器里手动完成验证，完成后你再继续。不要尝试自动通过验证码，也不要换入口绕过。'
-                }
-              ]
-            }
-          }
-          challengeContents.delete(contents.id)
-        }
       }
     } catch (e) { return { isError: true, content: [{ type: 'text', text: (e as Error).message }] } }
-    const mutates = !PAGE_READ_TOOLS.has(name)
-    const ac = beginOperation({ owner: caller, tabId, mutates }, taskSignal)
+    const targetTab = tabId == null ? undefined : tabs?.getTab(tabId) ?? undefined
+    const contents = targetTab?.view.webContents
+    const observation = targetTab ? foregroundObservation(targetTab) : undefined
+    const observationRevision = observation?.revision
+    const selectionRevision = foregroundSelectionRevision
+    const startingGeneration = contents ? documentGeneration.get(contents) : undefined
+    const startingUrl = contents?.getURL()
+    const ac = beginOperation({ owner: caller, tabId, mutates, tool: name }, taskSignal)
+    const verifyTarget = (): void => {
+      ac.signal.throwIfAborted()
+      if (contents && (contents.isDestroyed() || documentGeneration.get(contents) !== startingGeneration || contents.getURL() !== startingUrl)) {
+        throw new Error('浏览器页面已变化。请重新观察页面，再决定是否继续操作。')
+      }
+    }
+    const foregroundAvailable = (): boolean => Boolean(targetTab && contents && !contents.isDestroyed() &&
+      tabs?.activeId === tabId && win && !win.isDestroyed() && win.isFocused() && targetTab.view.getVisible() &&
+      !humanBusyOnTab(tabId))
+    // Locator tools resolve their target on the live page. Raw coordinates and
+    // keyboard shortcuts also depend on what this caller last observed.
+    const requiresOwnObservation = name === 'click_at' || name === 'press'
+    const viewChanged = (): boolean => observation?.revision !== observationRevision ||
+      Boolean(requiresOwnObservation && observation && observationRevision != null &&
+        observation.isStale(caller, observationRevision))
+    let hasForegroundTurn = false
+    const foreground: ForegroundPageInput | undefined = observation && observationRevision != null ? {
+      canDispatch: () => hasForegroundTurn && foregroundAvailable() && !viewChanged(),
+      check: () => {
+        verifyTarget()
+        if (viewChanged()) {
+          throw new Error('页面显示状态已变化。请重新观察目标标签，再继续鼠标或键盘操作。')
+        }
+        if (!hasForegroundTurn || !foregroundAvailable()) {
+          throw new Error('此操作需要当前显示的网页。请等待用户完成操作，再确认标签并重新观察。')
+        }
+      },
+      revision: () => observation.revision
+    } : undefined
     // 多 agent 仲裁：登记在途操作，导航先等别人，同一目标串行。
     // 单 agent 时这些人全是空操作（没有别的操作/没有争用）。
     const arbiterTab = tabId ?? -1
     const arbiterToken =
       mutates && arbiterTab >= 0 ? multiAgentArbiter.beginOperation(caller, arbiterTab) : null
     try {
-      ac.signal.throwIfAborted()
+      verifyTarget()
+      // Challenge detection is part of the operation so emergency stop also interrupts preflight.
+      if (contents && mutates && !['navigate', 'close_tab'].includes(name)) {
+        const live = detectChallenge(await challengeSignalsFor(contents))
+        verifyTarget()
+        if (shouldPauseAgent(live)) {
+          challengeContents.add(contents.id)
+          return { isError: true, content: [{ type: 'text', text: '这个页面要求人工验证。请用户在浏览器里手动完成验证后再继续。' }] }
+        }
+        challengeContents.delete(contents.id)
+      }
       const targetUrlArg =
         typeof (args as { url?: unknown })?.url === 'string' ? String((args as { url?: unknown }).url) : ''
       // 闸门必须按**解析后的落地 URL** 判。只喂原始参数的话，`mail.google.com`
@@ -1713,6 +2047,14 @@ async function start(): Promise<void> {
       }
       const accessUrl =
         (name === 'navigate' || name === 'new_tab') && resolvedTarget ? resolvedTarget : tabUrlOf(tabId)
+      const profile = browserProfile(caller)
+      const destination = name === 'navigate' || name === 'new_tab' ? resolvedTarget : undefined
+      const grant = name === 'search' || name === 'history' ? undefined
+        : highRiskGrantFor(profile, tabId, startingUrl, destination)
+      const elevated = grant != null && automaticallyAllowsCodexTool('dangerous', name, args) &&
+        !automaticallyAllowsCodexTool(browserPermissionLevels.get(profile) ?? 'minimal', name, args)
+      if (!await approveBrowserCall(name, args, ac.signal, tabId, startingUrl, resolvedTarget, elevated)) return browserApprovalDenied()
+      verifyTarget()
       if (accessUrl) {
         // caller 在进入工具链时已经捕获（builtin / mcp:<id>）；授权必须按它判定，
         // 不能退化成全局 origin 列表。
@@ -1723,7 +2065,7 @@ async function start(): Promise<void> {
       }
       // 发起动作前最后一道检查：本 agent 若被别人的导航抢占过，必须失败而不是带脏状态继续。
       if (arbiterToken) multiAgentArbiter.assertNotAborted(arbiterToken, name)
-      ac.signal.throwIfAborted()
+      verifyTarget()
 
       // 导航屏障：等该标签上其它 agent 的操作结束（有上限，超时才抢占）。
       if ((name === 'navigate' || name === 'new_tab') && arbiterTab >= 0) {
@@ -1743,14 +2085,81 @@ async function start(): Promise<void> {
           ? String((args as { target?: unknown }).target)
           : ''
       const guardedInvoke = async () => {
-        const invoke = () => {
-          ac.signal.throwIfAborted()
-          return execute(name, tabId == null ? args : { ...args, tabId })
+        const invoke = async () => {
+          await options?.verifyRecord?.()
+          verifyTarget()
+          const toolArgs = tabId == null ? args : { ...args, tabId }
+          const verifyElevation = (): void => {
+            if (grant && highRiskGrantFor(profile, tabId, contents?.getURL(), destination) !== grant) {
+              throw new Error(mt('ext.dangerousExpired'))
+            }
+          }
+          const authorizeElevatedFrame = elevated && grant ? async (url: string): Promise<void> => {
+            verifyElevation()
+            if (accessOrigin(url) !== grant.origin) throw new Error(mt('ext.dangerousFrame'))
+            const access = await ensureAgentAccess(url, caller)
+            if (!access.ok) throw new Error(access.error)
+            verifyTarget()
+            verifyElevation()
+          } : undefined
+          if (elevated) {
+            verifyElevation()
+            const expression = name === 'evaluate' ? browserInspectionExpression(args.script) : undefined
+            if (expression && contents) {
+              const value: unknown = await contents.executeJavaScriptInIsolatedWorld(1001, [{ code: expression }])
+              verifyTarget()
+              verifyElevation()
+              return { content: [{ type: 'text' as const, text: JSON.stringify(value) ?? 'returned undefined' }] }
+            }
+          }
+          if (name !== 'screenshot' || !options?.forwardScreenshotPixels || !contents) {
+            if (name === 'switch_tab' && tabs?.activeId !== tabId &&
+                (selectionRevision !== foregroundSelectionRevision || humanBusyOnTab(tabs?.activeId))) {
+              throw new Error('当前标签已变化或用户正在操作。请确认当前显示，或由用户切换标签。')
+            }
+            return execute(name, toolArgs, ac.signal, { ...options, authorizeElevatedFrame, foreground })
+          }
+          const frames = () => contents.mainFrame.framesInSubtree.map(frame => ({
+            id: frame.frameTreeNodeId, process: frame.processId, route: frame.routingId, url: frame.url, origin: frame.origin
+          }))
+          const before = frames()
+          const main = contents.mainFrame
+          for (const frame of before) {
+            if (frame.id === main.frameTreeNodeId) continue
+            if (/^about:(blank|srcdoc)$/.test(frame.url) && frame.origin === main.origin) continue
+            if (!/^https?:\/\//i.test(frame.url) || !/^https?:\/\//i.test(frame.origin)) {
+              throw new Error('页面包含来源无法核验的嵌入内容，本次截图无法发送给模型。请使用结构化页面快照。')
+            }
+            if (authorizeElevatedFrame) {
+              await authorizeElevatedFrame(frame.url)
+              continue
+            }
+            const access = await ensureAgentAccess(frame.url, caller)
+            if (!access.ok) throw new Error(access.error)
+            verifyTarget()
+          }
+          const verifyFrames = (): void => {
+            verifyTarget()
+            if (JSON.stringify(frames()) !== JSON.stringify(before)) throw new Error('截图期间嵌入页面已变化，请重新截图。')
+          }
+          verifyFrames()
+          const result = await execute(name, toolArgs, ac.signal, { ...options, foreground })
+          verifyFrames()
+          return result
         }
         if (!arbiterToken || arbiterTab < 0 || !targetArg) return invoke()
         return multiAgentArbiter.withTarget(caller, arbiterTab, `${name}:${targetArg}`, invoke)
       }
-      const result = await runInOperation(ac, () => tabId == null ? guardedInvoke() : collaboration.run(tabId, caller, mutates, guardedInvoke, ac.signal))
+      const invokeOnTab = () => tabId == null ? guardedInvoke() : collaboration.run(tabId, caller, mutates, guardedInvoke, ac.signal)
+      const needsForeground = FOREGROUND_TOOLS.has(name) || (name === 'type' && Boolean(args.submit)) ||
+        ((name === 'click' || name === 'type') && foregroundAvailable())
+      const result = await runInOperation(ac, () => needsForeground ? foregroundInput.run(ac.signal, async () => {
+        hasForegroundTurn = true
+        try { return await invokeOnTab() } finally { hasForegroundTurn = false }
+      }) : invokeOnTab())
+      if (!result.isError && !ac.signal.aborted && observationRevision != null && FOREGROUND_OBSERVATIONS.has(name)) {
+        observation?.observe(caller, observationRevision)
+      }
       // 旁路审计：AI 在页面上做过什么，落到时间线（写失败不影响调用）
       timeline?.record({
         kind: 'tool',
@@ -1770,6 +2179,8 @@ async function start(): Promise<void> {
         if (item?.type === 'text') {
           try { const newId = JSON.parse(item.text).tabId; if (typeof newId === 'number') collaboration.bind(caller, newId) } catch { /* result can be a plain explanation */ }
         }
+      } else if (tabId != null && !result.isError && !ac.signal.aborted && tabs?.getTab(tabId)) {
+        collaboration.bind(caller, tabId)
       }
       return result
     } catch (e) {
@@ -1796,7 +2207,7 @@ async function start(): Promise<void> {
         content: [
           {
             type: 'text',
-            text: '已急停挂起：暂时不接受任何 AI 操作。请停止动作，等待用户恢复（发送消息或点击「恢复」继续）。不要重试。'
+            text: '已急停：请等待用户点击「继续任务」。不要重试。'
           }
         ]
       }
@@ -1817,6 +2228,27 @@ async function start(): Promise<void> {
     }
     return cfg
   }
+  const readTabRecordIdentity = async (tabId: number): Promise<string | undefined> => {
+    const contents = tabs?.getTab(tabId)?.view.webContents
+    if (!contents || contents.isDestroyed()) return undefined
+    const identity: unknown = await contents.executeJavaScriptInIsolatedWorld(1001, [{ code: `(() => {
+      const markers = ['data-record-id', 'data-order-id', 'data-ticket-id', 'data-case-id'];
+      const matches = document.querySelectorAll(markers.map(name => '[' + name + ']').join(','));
+      if (matches.length > 100) return;
+      const identities = new Set();
+      for (const node of matches) {
+        if (!node.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || node.closest('[inert], [aria-hidden="true"]')) continue;
+        for (const name of markers) {
+          const value = node.getAttribute(name)?.trim();
+          if (!value) continue;
+          if (value.length > 256) return;
+          identities.add(name + '=' + value);
+        }
+      }
+      if (identities.size === 1) return identities.values().next().value;
+    })()` }])
+    return typeof identity === 'string' ? identity : undefined
+  }
   agentRuntime = new AgentRuntime(
     executeWithSkills,
     requireAgentConfig,
@@ -1827,6 +2259,8 @@ async function start(): Promise<void> {
     {
       getActiveTabId: () => tabs?.activeId ?? null,
       getTaskTabId: () => collaboration.boundTab('builtin'),
+      getTabUrl: id => tabUrlOf(id) || undefined,
+      getTabRecordIdentity: readTabRecordIdentity,
       getAutoContinueRounds: () => loadSettings().agentAutoContinueRounds,
       onRunStart: (tabId, opts) => {
         collaboration.release('builtin')
@@ -1851,6 +2285,8 @@ async function start(): Promise<void> {
     getConfig: requireAgentConfig,
     getActiveTabId: () => tabs?.activeId ?? null,
     getTaskTabId: (callerId) => collaboration.boundTab(callerId),
+    getTabUrl: id => tabUrlOf(id) || undefined,
+    getTabRecordIdentity: readTabRecordIdentity,
     isToolAvailable: (name) => featureHost?.isToolAvailable(name) ?? true,
     onStart: (callerId, tabId, fromHandoff) => {
       collaboration.release(callerId)
@@ -1868,11 +2304,15 @@ async function start(): Promise<void> {
       } catch {
         /* window closing */
       }
-    }
+    },
+    onSessionSaved: session => agentRuntime?.adoptBackgroundSession(session)
   })
-  ipcMain.handle('agent:parallel-start', (_event, text: unknown, sessionId: unknown) =>
-    parallelRunnerRef!.start(String(text ?? ''), sessionId == null ? undefined : String(sessionId))
-  )
+  ipcMain.handle('agent:parallel-start', (_event, text: unknown, sessionId: unknown) => {
+    if (isAiPaused()) return { ok: false, error: mt('app.aiPausedBanner') }
+    const id = sessionId == null ? undefined : String(sessionId)
+    if (id && agentRuntime?.currentSessionId === id) return { ok: false, error: mt('app.taskRunning') }
+    return parallelRunner.start(String(text ?? ''), id)
+  })
   parallelRunnerRef = parallelRunner
   ipcMain.handle('agent:parallel-running', () => parallelRunner.runningIds())
 
@@ -1933,14 +2373,11 @@ async function start(): Promise<void> {
     isToolAvailable: (name) => featureHost?.isToolAvailable(name) ?? true,
     abortCaller: (caller: string) => {
       abortOperation({ owner: caller })
+      panelCodexReadGrants.delete(caller)
     },
     sessionBus,
-    sendAgent: async (text) => {
-      return await agentRuntime?.send(text)
-    },
+    sendAgent: async (text) => isAiPaused() ? { ok: false, error: mt('app.aiPausedBanner') } : await agentRuntime?.send(text),
     agentBusy: () => agentRuntime?.isRunning ?? false,
-    onUserActivity: () => maybeResumeAi(),
-    resumeAi: () => maybeResumeAi(),
     uiAction:
       process.env['COBROWSE_DEBUG_UI'] === '1'
         ? (action: string) => {
@@ -2007,17 +2444,16 @@ async function start(): Promise<void> {
     mode: typeof currentPanelMode; external: typeof currentExternalSession;
     target: { sessionID: string | null; consumerID?: string }
     builtinSessionId?: string
-  }): void => {
+  }): void | Promise<void> => {
     if (annotationElementCounts.size > 100) annotationElementCounts.clear()
     annotationElementCounts.set(d.annotationId, d.elementCount)
-    // External mode: deliver into the open CLI session (Codex / Claude Code can
-    // be resumed from the panel), so annotating "just works" there too.
+    // Deliver into the selected resumable external session.
     if (recipient.mode === 'external') {
       const cur = recipient.external
-      if (cur && (cur.kind === 'codex' || cur.kind === 'claude')) {
-        const r = sendToCurrentExternalSession(cur.toolId, d.text, { expectedSessionId: cur.sessionId, userInitiated: false })
-        if (r.ok) return
-        throw new Error(mt('app.annotationToExternalFailed', { err: r.error ?? tUnknown() }))
+      if (cur && (cur.kind === 'codex' || cur.kind === 'claude' || cur.kind === DEEPSEEK_HARNESS)) {
+        return Promise.resolve(sendToCurrentExternalSession(cur.toolId, d.text, { expectedSessionId: cur.sessionId })).then(r => {
+          if (!r.ok) throw new Error(mt('app.annotationToExternalFailed', { err: r.error ?? tUnknown() }))
+        })
       }
       throw new Error(
         mt('app.annotationExternalUnavailable')
@@ -2134,6 +2570,13 @@ function createWindow(): void {
     }
   })
 
+  const invalidateWindowObservation = (): void => {
+    const active = tabs?.getActive()
+    if (active) foregroundObservations.get(active)?.advance()
+  }
+  win.on('resize', invalidateWindowObservation)
+  win.on('move', invalidateWindowObservation)
+
   // The app window may not navigate away from its own renderer, and page-
   // initiated window.open is denied; http(s) opens as a managed tab instead.
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -2244,12 +2687,11 @@ function createWindow(): void {
   })
 
   win.webContents.on('before-input-event', (e, input) => {
-    if (input.type === 'keyDown' && input.key === 'F12') {
-      // packaged builds keep devtools out; only dev/测试 builds may open them
-      if (!app.isPackaged) {
-        win?.webContents.toggleDevTools()
-        e.preventDefault()
-      }
+    const devToolsShortcut = input.key === 'F12' ||
+      ((input.control || input.meta) && input.shift && !input.alt && input.key.toLowerCase() === 'i')
+    if (input.type === 'keyDown' && devToolsShortcut) {
+      e.preventDefault()
+      if (!input.isAutoRepeat) togglePageDevTools(activePageWebContents())
     }
   })
 
@@ -2301,6 +2743,11 @@ function createWindow(): void {
         }
         // keep the renderer's annotation toggle in sync when switching tabs
         if (tabs!.activeId !== lastActiveTabId) {
+          foregroundSelectionRevision++
+          const previous = lastActiveTabId == null ? null : tabs!.getTab(lastActiveTabId)
+          if (previous) foregroundObservations.get(previous)?.advance()
+          const current = tabs!.getActive()
+          if (current) foregroundObservations.get(current)?.advance()
           lastActiveTabId = tabs!.activeId
           sendAnnotationState(
             lastActiveTabId != null ? (annotationTabState.get(lastActiveTabId) ?? false) : false
@@ -2345,7 +2792,11 @@ function createWindow(): void {
         } else if (action === 'newTab') tabs?.createTab()
         else if (action === 'newTabIncognito') tabs?.createTab(undefined, { incognito: true })
         else tabs?.reopenClosed()
-      } else win?.webContents.send('browser:shortcut', action)
+      } else if (action === 'menu:fullscreen') toggleBrowserFullscreen()
+      else if (action === 'menu:bookmarks') sendBrowserShortcut('menu:library-bookmarks')
+      else if (action === 'menu:history') sendBrowserShortcut('menu:library-history-full')
+      else if (action === 'menu:downloads') sendBrowserShortcut('menu:library-downloads')
+      else win?.webContents.send('browser:shortcut', action)
     },
     (url, title, favicon, incognito) => {
       if (!incognito) {
@@ -2373,7 +2824,7 @@ function createWindow(): void {
       try {
         const wc = tab.view.webContents
         if (wc.isDestroyed()) return
-        if (action === 'devtools') wc.toggleDevTools()
+        if (action === 'devtools') togglePageDevTools(wc)
         else if (action === 'print') printActivePage(wc)
         else if (action === 'savePdf') void saveActivePageAsPdf(wc)
       } catch (e) {
@@ -2475,12 +2926,6 @@ function providerTrustError(
   return '该地址不在官方白名单；如确认信任此网关请勾选「我信任此网关」，或改用官方地址'
 }
 
-const THEME_LABELS: Record<ThemeSetting, string> = {
-  system: '跟随系统',
-  light: '亮色',
-  dark: '暗色'
-}
-
 /** Push a browser shortcut action to the renderer (native menu entry points). */
 function sendBrowserShortcut(action: string): void {
   try {
@@ -2488,6 +2933,12 @@ function sendBrowserShortcut(action: string): void {
   } catch {
     /* window is going away */
   }
+}
+
+function prepareHumanNavigation(tab: Tab): void {
+  const interrupted = abortOperation({ tabId: tab.id, writesOnly: true })
+  if (!interrupted && !collaboration.hasTask(tab.id)) return
+  collaboration.humanActivity(tab.id, 'navigate')
 }
 
 /** Native popup via Menu.popup — rendered by the OS, never blanks the page view. */
@@ -2511,7 +2962,7 @@ function truncateMenuLabel(text: string, max: number): string {
 function activePageWebContents(): WebContents | null {
   try {
     const tab = tabs?.getActive()
-    if (!tab) return null
+    if (!tab || tab.settings) return null
     const wc = tab.view.webContents
     return wc.isDestroyed() ? null : wc
   } catch {
@@ -2596,6 +3047,7 @@ const requireFromMain = createRequire(import.meta.url)
 const multiAgentArbiter = new MultiAgentArbiter()
 /** 最近一次「由谁发起」的导航：用来区分我们自己的跳转与页面意外跳转。 */
 const pendingNavigation = new Map<number, { actorId: string; at: number }>()
+const documentGeneration = new WeakMap<WebContents, number>()
 /** 每个页面最后一次已知 URL（判断“跳转是否被预期”时用）。 */
 const lastUrlByContents = new Map<number, string>()
 /** 多 agent 仲裁实验用的本地探针页（tools/probe-server.mjs）。 */
@@ -2641,6 +3093,62 @@ function printActivePage(wc: WebContents | null): void {
   void printPage(printable(wc)).then((result) => {
     if (!result.ok) logLine(`[print] ${result.error ?? 'unknown'}`)
   })
+}
+
+function isInspectablePage(page: WebContents | null): page is WebContents {
+  if (!page || page.isDestroyed()) return false
+  const url = page.getURL()
+  return Boolean(url && url !== 'about:blank')
+}
+
+function reportDevToolsError(error: unknown): void {
+  logLine(`[devtools] ${error instanceof Error ? error.message : String(error)}`)
+  sendBrowserShortcut('menu:devtools-failed')
+}
+
+function changeDevToolsDock(side: DevToolsDock): void {
+  const saved = saveDevToolsDock(side)
+  if (!saved.ok) throw new Error(saved.error ?? 'Failed to save DevTools dock position')
+  tabs?.devTools.setDock(side)
+}
+
+function togglePageDevTools(page: WebContents | null): boolean {
+  if (!tabs || !isInspectablePage(page)) {
+    sendBrowserShortcut('menu:devtools-no-page')
+    return false
+  }
+  try {
+    if (!tabs.devTools.isFor(page)) sendBrowserShortcut('menu:show-page')
+    tabs.devTools.setDock(loadSettings().devToolsDock)
+    tabs.devTools.toggle(page)
+    return true
+  } catch (error) {
+    reportDevToolsError(error)
+    return false
+  }
+}
+
+function toggleBrowserFullscreen(): void {
+  if (win && !win.isDestroyed()) win.setFullScreen(!win.isFullScreen())
+}
+
+async function savePageScreenshot(page: WebContents | null): Promise<void> {
+  if (!win || !page || page.isDestroyed()) return
+  try {
+    const image = await page.capturePage()
+    if (image.isEmpty()) throw new Error('empty capture')
+    if (!win || win.isDestroyed()) return
+    const fileName = suggestedPdfName(page.getTitle()).replace(/\.pdf$/i, '.png')
+    const picked = await dialog.showSaveDialog(win, {
+      title: mt('menu.screenshot'),
+      defaultPath: path.join(app.getPath('downloads'), fileName),
+      filters: [{ name: 'PNG', extensions: ['png'] }]
+    })
+    if (!picked.canceled && picked.filePath) await fs.promises.writeFile(picked.filePath, image.toPNG())
+  } catch (error) {
+    logLine(`[screenshot] ${(error as Error).message}`)
+    sendBrowserShortcut('menu:screenshot-failed')
+  }
 }
 
 /** 另存为 PDF：文件名与清洗交给 printing.ts（它用本地时间，不会因为 UTC 差一天）。 */
@@ -2836,9 +3344,13 @@ function showPageContextMenu(tab: Tab, info: PageContextMenuInfo): void {
         const wc = wcAtClick()
         if (!wc) return
         try {
+          if (tabs) {
+            tabs.devTools.setDock(loadSettings().devToolsDock)
+            tabs.devTools.open(wc)
+          }
           wc.inspectElement(info.px, info.py)
         } catch (e) {
-          logLine(`[inspect] 打开开发者工具失败：${(e as Error)?.message ?? e}`)
+          reportDevToolsError(e)
         }
       }
     }
@@ -2914,7 +3426,8 @@ function setupIpc(): void {
     const state = {
       tabs: tabs?.list() ?? [],
       activeTabId: tabs?.activeId ?? null,
-      mirror: mirror.snapshot()
+      mirror: mirror.snapshot(),
+      devToolsToolbar: tabs?.devTools.toolbar ?? null
     }
     // The renderer registers its state listeners right after calling ready();
     // push the latched main-process state once its effects have run.
@@ -2932,7 +3445,89 @@ function setupIpc(): void {
     return state
   })
 
+  ipcMain.handle('devtools:toolbar-action', (event, id: number, action: DevToolsDock | 'close') => {
+    if (!win || win.isDestroyed() || event.sender !== win.webContents ||
+        !tabs || tabs.devTools.toolbar?.id !== id) return
+    try {
+      if (action === 'close') tabs.devTools.close()
+      else if (action === 'right' || action === 'bottom') changeDevToolsDock(action)
+    } catch (error) {
+      reportDevToolsError(error)
+    }
+  })
+  ipcMain.on('devtools:resize', (event, id: number, dock: DevToolsDock, position: number) => {
+    if (!win || win.isDestroyed() || event.sender !== win.webContents) return
+    tabs?.devTools.resize(id, dock, position)
+  })
+
   ipcMain.handle('browser:data', () => browserData.snapshot())
+  let browserMenu: {
+    window: BrowserWindow
+    tabId: number | null
+    tools?: BrowserWindow
+    hoverClose?: NodeJS.Timeout
+  } | null = null
+  const closeFavorites = (restoreFocus = false): void => {
+    const popup = favorites?.window
+    if (popup && !popup.isDestroyed()) popup.close()
+    if (restoreFocus && win && !win.isDestroyed()) win.focus()
+  }
+  ipcMain.on('favorites:open', (event, anchor: { right: number; bottom: number }) => {
+    if (!win || win.isDestroyed() || event.sender !== win.webContents ||
+        !Number.isFinite(anchor?.right) || !Number.isFinite(anchor?.bottom)) return
+    if (favorites && !favorites.window.isDestroyed()) {
+      closeFavorites()
+      return
+    }
+    if (browserMenu) closeBrowserMenu(browserMenu)
+    const popup = createToolbarPopup(win, anchor, 'favorites', { width: 390, height: 470 })
+    favorites = { window: popup, tabId: tabs?.activeId ?? null }
+    popup.once('closed', () => {
+      if (favorites?.window === popup) favorites = null
+    })
+  })
+  ipcMain.handle('favorites:state', (event) => {
+    if (!favorites || event.sender !== favorites.window.webContents) return null
+    const { bookmarks, bookmarkFolders } = browserData.snapshot()
+    const current = favorites.tabId == null ? undefined : tabs?.getTab(favorites.tabId)
+    const url = current?.view.webContents.getURL() ?? ''
+    return { bookmarks, bookmarkFolders, currentUrl: /^https?:\/\//i.test(url) ? url : null }
+  })
+  ipcMain.handle('favorites:action', (event, action: string, url?: string) => {
+    if (!favorites || event.sender !== favorites.window.webContents || !tabs) return { ok: false }
+    const current = favorites.tabId == null ? undefined : tabs.getTab(favorites.tabId)
+    switch (action) {
+      case 'close':
+        closeFavorites(true)
+        return { ok: true }
+      case 'manage':
+        closeFavorites(true)
+        sendBrowserShortcut('menu:library-bookmarks')
+        return { ok: true }
+      case 'save': {
+        const wc = current?.view.webContents
+        if (!wc || wc.isDestroyed() || wc.getURL() !== url || !/^https?:\/\//i.test(url)) return { ok: false }
+        if (browserData.snapshot().bookmarks.some(bookmark => bookmark.url === url)) return { ok: true }
+        const result = browserData.addBookmark({ url, title: wc.getTitle(), favicon: current?.favicon })
+        if (result.ok) emitBrowserData()
+        return result
+      }
+      case 'open':
+        if (!url || !/^https?:\/\//i.test(url) ||
+            !browserData.snapshot().bookmarks.some(bookmark => bookmark.url === url) ||
+            (!current && favorites.tabId != null)) return { ok: false }
+        sendBrowserShortcut('menu:show-page')
+        if (current && !current.settings) {
+          prepareHumanNavigation(current)
+          tabs.setActive(current.id)
+          void current.view.webContents.loadURL(url).catch(() => undefined)
+        } else tabs.createTab(url)
+        closeFavorites()
+        return { ok: true }
+      default:
+        return { ok: false }
+    }
+  })
   ipcMain.handle('browser:bookmark-toggle', (_e, record: { url: string; title: string; favicon?: string }) => {
     const bookmarked = browserData.toggleBookmark(record)
     emitBrowserData()
@@ -3269,15 +3864,31 @@ function setupIpc(): void {
       try {
         const targetTab = (): Tab | null => action.tabId != null ? tabs!.getTab(action.tabId) : tabs!.getActive()
         const humanTab = targetTab()
-        if (humanTab && collaboration.hasTask(humanTab.id) && ['navigate', 'search', 'back', 'forward', 'reload', 'closeTab'].includes(action.type)) {
-          collaboration.humanActivity(humanTab.id, 'navigate')
-          abortOperation({ tabId: humanTab.id, writesOnly: true })
+        const section = (value?: string): SettingsSection | undefined => SETTINGS_SECTIONS.find(item => item === value?.toLowerCase())
+        if (humanTab && ['navigate', 'search', 'back', 'forward', 'reload', 'closeTab'].includes(action.type)) {
+          prepareHumanNavigation(humanTab)
         }
         switch (action.type) {
+          case 'settings':
+            tabs.openSettings(section(action.url))
+            break
+          case 'settingsSection': {
+            const next = section(action.url)
+            if (humanTab?.settings && next) tabs.selectSettingsSection(humanTab, next)
+            break
+          }
+          case 'defaultBrowser':
+            openDefaultAppsSettings()
+            break
           case 'navigate':
           case 'search': {
             // 地址栏/搜索在零标签时也应有去路：先建一个标签页再执行
-            const tab = action.tabId != null ? tabs.getTab(action.tabId) : (tabs.getActive() ?? tabs.createTab())
+            const settingsLink = action.type === 'navigate' ? /^duplex:\/\/settings(?:\/([a-z]+))?\/?$/i.exec(action.url?.trim() ?? '') : null
+            if (settingsLink) {
+              tabs.openSettings(section(settingsLink[1]?.toLowerCase()))
+              break
+            }
+            const tab = humanTab?.settings ? tabs.createTab() : action.tabId != null ? tabs.getTab(action.tabId) : (tabs.getActive() ?? tabs.createTab())
             if (!tab) return { ok: false, error: mt('app.tabClosed') }
             if (action.url) {
               let url: string
@@ -3295,6 +3906,7 @@ function setupIpc(): void {
           case 'back': {
             const tab = targetTab()
             if (!tab) return noTab
+            if (tab.settings) { tabs.stepSettings(tab, -1); break }
             const nav = tab.view.webContents.navigationHistory
             if (nav.canGoBack()) nav.goBack()
             break
@@ -3302,6 +3914,7 @@ function setupIpc(): void {
           case 'forward': {
             const tab = targetTab()
             if (!tab) return noTab
+            if (tab.settings) { tabs.stepSettings(tab, 1); break }
             const nav = tab.view.webContents.navigationHistory
             if (nav.canGoForward()) nav.goForward()
             break
@@ -3480,109 +4093,194 @@ function setupIpc(): void {
     popupAppMenu(template, Number(x), Number(y))
   })
 
-  ipcMain.on(
-    'tools:menu',
-    (_e, x: number, y: number, state: { annotationActive?: boolean; theme?: string }) => {
-      const theme: ThemeSetting =
-        state?.theme === 'light' || state?.theme === 'dark' || state?.theme === 'system'
-          ? state.theme
-          : loadSettings().theme
-      const annotationActive =
-        tabs?.activeId != null
-          ? (annotationTabState.get(tabs.activeId) ?? false)
-          : state?.annotationActive === true
-      const template: MenuItemConstructorOptions[] = [
-        { label: mt('menu.libraryBookmarks'), click: () => sendBrowserShortcut('menu:library-bookmarks') },
-        { label: mt('menu.libraryHistory'), click: () => sendBrowserShortcut('menu:library-history') },
-        { label: mt('menu.libraryDownloads'), click: () => sendBrowserShortcut('menu:library-downloads') },
-        { type: 'separator' },
-        // 浏览器自己的设置（与 AI 面板无关）：广告拦截、回滚 AI 改动等
-        { label: mt('menu.browserSettings'), click: () => sendBrowserShortcut('menu:browser-settings') },
-        { label: mt('menu.newIncognitoTab'), click: () => tabs?.createTab(undefined, { incognito: true }) },
-        {
-          label: mt('menu.autoContinue'),
-          submenu: ([0, 1, 2, 3, 5] as const).map((n) => ({
-            label: n === 0 ? mt('menu.autoContinueOff') : mt('menu.autoContinueN', { n }),
-            type: 'radio' as const,
-            checked: (loadSettings().agentAutoContinueRounds ?? 0) === n,
-            click: () => {
-              const r = saveAgentAutoContinueRounds(n)
-              if (!r.ok) logLine(`[settings] auto-continue save failed: ${r.error ?? ''}`)
-            }
-          }))
-        },
-        { label: mt('menu.copyPageMarkdownShort'), click: () => copyPageAsMarkdown(activePageWebContents()) },
-        { type: 'separator' },
-        {
-          label: mt('menu.annotation'),
-          type: 'checkbox',
-          checked: annotationActive,
-          click: () => sendAnnotationState(toggleAnnotationMode().active)
-        },
-        { label: mt('menu.stopKeys'), click: () => sendBrowserShortcut('menu:stopkeys') },
-        { label: mt('menu.shortcuts'), click: () => sendBrowserShortcut('menu:shortcuts') },
-        {
-          label: mt('menu.language'),
-          submenu: (['system', 'zh', 'en'] as const).map(
-            (lang): MenuItemConstructorOptions => ({
-              label:
-                lang === 'system'
-                  ? mt('menu.languageSystem')
-                  : lang === 'zh'
-                    ? mt('menu.languageZh')
-                    : mt('menu.languageEn'),
-              type: 'radio',
-              checked: loadSettings().language === lang,
-              click: () => {
-                const r = saveLanguage(lang)
-                if (!r.ok) {
-                  logLine(`[settings] language save failed: ${r.error ?? ''}`)
-                  return
-                }
-                setMainLanguage(resolveLang(lang, app.getLocale()))
-                try {
-                  win?.webContents.send('app:language-changed', lang)
-                } catch {
-                  /* window is going away */
-                }
-              }
-            })
-          )
-        },
-        { label: mt('menu.defaultBrowser'), click: () => openDefaultAppsSettings() },
-        { type: 'separator' },
-        ...(['system', 'light', 'dark'] as const).map(
-          (t): MenuItemConstructorOptions => ({
-            label: THEME_LABELS[t],
-            type: 'radio',
-            checked: theme === t,
-            click: () => {
-              const r = applyThemeSetting(t)
-              if (!r.ok) {
-                logLine(`[theme] save failed: ${r.error ?? ''}`)
-                return
-              }
-              try {
-                win?.webContents.send('theme:changed', t)
-              } catch {
-                /* window is going away */
-              }
-            }
-          })
-        ),
-        {
-          label: mt('menu.askDownloadLocation'),
-          type: 'checkbox',
-          checked: loadSettings().confirmBeforeDownload,
-          click: (item) => {
-            const r = saveConfirmBeforeDownload(item.checked)
-            if (!r.ok) logLine(`[downloads] confirm-before-download save failed: ${r.error ?? ''}`)
-          }
-        }
-      ]
-      popupAppMenu(template, Number(x), Number(y))
+  const browserMenuState = (): BrowserMenuState => {
+    const page = activePageWebContents()
+    const config = loadSettings()
+    const shortcuts = effectiveShortcuts(config.shortcuts)
+    const availableKey = (binding: string): string =>
+      bindingConflicts(binding, shortcuts, { platform: process.platform }) ||
+      config.emergencyStopKeys.some(key => sameShortcut(key, binding, process.platform)) ? '' : binding
+    return {
+      devToolsDock: config.devToolsDock,
+      devToolsAvailable: isInspectablePage(page),
+      devToolsOpen: page != null && (tabs?.devTools.isFor(page) ?? false),
+      zoom: page ? Math.round(page.getZoomFactor() * 100) : null,
+      fullscreen: win?.isFullScreen() ?? false,
+      pageAvailable: page != null,
+      annotationActive: tabs?.activeId != null && annotationTabState.get(tabs.activeId) === true,
+      canReopen: tabs?.canReopenClosed() ?? false,
+      canSplit: tabs?.canStartSplit() ?? false,
+      splitActive: tabs?.hasActiveSplit() ?? false,
+      splitTabs: tabs?.splitCandidates() ?? [],
+      shortcuts: {
+        newTab: shortcuts.newTab, newTabIncognito: shortcuts.newTabIncognito,
+        reopenClosed: shortcuts.reopenClosed, find: shortcuts.find, print: 'Ctrl+P', devtools: 'F12',
+        bookmarks: availableKey(BROWSER_MENU_KEYS.bookmarks), history: availableKey(BROWSER_MENU_KEYS.history),
+        downloads: availableKey(BROWSER_MENU_KEYS.downloads), fullscreen: availableKey(BROWSER_MENU_KEYS.fullscreen)
+      }
     }
-  )
+  }
+  ipcMain.on('tools:menu', (event, anchor: ToolbarPopupAnchor) => {
+    if (!win || win.isDestroyed() || event.sender !== win.webContents ||
+        !Number.isFinite(anchor?.right) || !Number.isFinite(anchor?.bottom)) return
+    closeFavorites()
+    if (browserMenu && !browserMenu.window.isDestroyed()) {
+      closeBrowserMenu(browserMenu)
+      return
+    }
+    const popup = createToolbarPopup(win, anchor, 'browser-menu', { width: 350, height: 510 }, { manageFocus: true })
+    const menu: NonNullable<typeof browserMenu> = { window: popup, tabId: tabs?.activeId ?? null }
+    browserMenu = menu
+    popup.on('blur', () => checkBrowserMenuFocus(menu))
+    popup.once('closed', () => {
+      clearTimeout(menu.hoverClose)
+      if (browserMenu?.window === popup) browserMenu = null
+    })
+  })
+  function closeBrowserMenu(menu: NonNullable<typeof browserMenu>): void {
+    clearTimeout(menu.hoverClose)
+    if (menu.tools && !menu.tools.isDestroyed()) menu.tools.close()
+    if (!menu.window.isDestroyed()) menu.window.close()
+  }
+  function checkBrowserMenuFocus(menu: NonNullable<typeof browserMenu>): void {
+    // Focus can move between native windows during the same interaction.
+    setTimeout(() => {
+      if (browserMenu !== menu || menu.window.isDestroyed() || menu.window.isFocused()) return
+      if (menu.tools && !menu.tools.isDestroyed() && menu.tools.isFocused()) return
+      closeBrowserMenu(menu)
+    }, 100)
+  }
+  function isBrowserMenuSender(sender: WebContents): boolean {
+    return Boolean(browserMenu && (sender === browserMenu.window.webContents || sender === browserMenu.tools?.webContents))
+  }
+  ipcMain.handle('tools:state', event => {
+    if (!isBrowserMenuSender(event.sender)) return null
+    return browserMenuState()
+  })
+  ipcMain.on('tools:submenu-open', (event, rowTop: number, focus: boolean) => {
+    const menu = browserMenu
+    if (!menu || event.sender !== menu.window.webContents || !Number.isFinite(rowTop)) return
+    clearTimeout(menu.hoverClose)
+    if (menu.tools && !menu.tools.isDestroyed()) {
+      if (focus === true) {
+        if (menu.tools.isVisible()) menu.tools.focus()
+        else menu.tools.once('ready-to-show', () => menu.tools?.focus())
+      }
+      return
+    }
+    const bounds = menu.window.getContentBounds()
+    const { workArea } = screen.getDisplayMatching(bounds)
+    const width = Math.min(265, workArea.width)
+    const height = Math.min(248, workArea.height)
+    const rightEdge = workArea.x + workArea.width
+    const bottomEdge = workArea.y + workArea.height
+    const leftRoom = bounds.x - workArea.x
+    const rightRoom = rightEdge - bounds.x - bounds.width
+    const gap = 2
+    const side: BrowserToolsSide = leftRoom >= width + gap || leftRoom >= rightRoom ? 'left' : 'right'
+    const x = side === 'left' ? bounds.x - width - gap : bounds.x + bounds.width + gap
+    const y = bounds.y + Math.max(0, Math.min(rowTop, bounds.height))
+    const popup = createToolbarPopup(menu.window, { right: 0, bottom: 0 }, 'browser-tools', { width, height }, {
+      bounds: {
+        x: Math.round(Math.max(workArea.x, Math.min(x, rightEdge - width))),
+        y: Math.round(Math.max(workArea.y, Math.min(y, bottomEdge - height))),
+        width,
+        height
+      },
+      manageFocus: true,
+      showInactive: focus !== true
+    })
+    menu.tools = popup
+    popup.on('blur', () => checkBrowserMenuFocus(menu))
+    popup.once('ready-to-show', () => {
+      if (!menu.window.isDestroyed()) menu.window.webContents.send('tools:submenu-changed', side)
+    })
+    popup.once('closed', () => {
+      if (menu.tools !== popup) return
+      menu.tools = undefined
+      if (!menu.window.isDestroyed()) menu.window.webContents.send('tools:submenu-changed', null)
+    })
+  })
+  ipcMain.on('tools:submenu-pointer', (event, inside: boolean) => {
+    const menu = browserMenu
+    if (!menu || !isBrowserMenuSender(event.sender)) return
+    clearTimeout(menu.hoverClose)
+    if (inside !== true) {
+      menu.hoverClose = setTimeout(() => {
+        if (menu.tools && !menu.tools.isDestroyed() && !menu.tools.isFocused()) menu.tools.close()
+      }, 300)
+    }
+  })
+  ipcMain.on('tools:submenu-close', event => {
+    const menu = browserMenu
+    if (!menu || !isBrowserMenuSender(event.sender)) return
+    clearTimeout(menu.hoverClose)
+    if (menu.tools && !menu.tools.isDestroyed()) menu.tools.close()
+    menu.window.focus()
+    menu.window.webContents.send('tools:submenu-changed', null, true)
+  })
+  ipcMain.handle('tools:action', (event, action: BrowserMenuAction, targetTabId?: number) => {
+    if (!browserMenu || !isBrowserMenuSender(event.sender) || !tabs) return { ok: false }
+    const sameTab = browserMenu.tabId === tabs.activeId
+    const page = sameTab ? activePageWebContents() : null
+    if (action === 'zoomIn' || action === 'zoomOut' || action === 'zoomReset') {
+      if (!page) return { ok: false }
+      tabs.zoom(action)
+      return { ok: true, zoom: Math.round(page.getZoomFactor() * 100) }
+    }
+    closeBrowserMenu(browserMenu)
+    switch (action) {
+      case 'close': win?.focus(); break
+      case 'newTab':
+      case 'newTabIncognito':
+        sendBrowserShortcut('menu:show-page')
+        tabs.createTab(undefined, { incognito: action === 'newTabIncognito' })
+        break
+      case 'reopenClosed':
+        if (tabs.reopenClosed()) sendBrowserShortcut('menu:show-page')
+        break
+      case 'fullscreen': toggleBrowserFullscreen(); break
+      case 'bookmarks': sendBrowserShortcut('menu:library-bookmarks'); break
+      case 'history': sendBrowserShortcut('menu:library-history-full'); break
+      case 'downloads': sendBrowserShortcut('menu:library-downloads'); break
+      case 'extensions':
+        sendBrowserShortcut('menu:show-page')
+        tabs.openSettings('extensions')
+        break
+      case 'settings': sendBrowserShortcut('menu:browser-settings'); break
+      case 'split':
+        if (!sameTab || !tabs.startSplit(targetTabId)) return { ok: false }
+        sendBrowserShortcut('menu:show-page')
+        break
+      case 'endSplit': if (sameTab) tabs.stopSplit(); break
+      case 'print': printActivePage(page); break
+      case 'savePdf': void saveActivePageAsPdf(page); break
+      case 'find': if (page) sendBrowserShortcut('find'); break
+      case 'devtools': return { ok: togglePageDevTools(page) }
+      case 'devtoolsRight':
+      case 'devtoolsBottom': {
+        if (!isInspectablePage(page)) {
+          sendBrowserShortcut('menu:devtools-no-page')
+          return { ok: false }
+        }
+        const side = action === 'devtoolsRight' ? 'right' : 'bottom'
+        try {
+          changeDevToolsDock(side)
+          sendBrowserShortcut('menu:show-page')
+          tabs.devTools.open(page)
+        } catch (error) {
+          reportDevToolsError(error)
+          return { ok: false }
+        }
+        break
+      }
+      case 'screenshot': void savePageScreenshot(page); break
+      case 'annotation': if (page) sendAnnotationState(toggleAnnotationMode().active); break
+      case 'copyMarkdown': copyPageAsMarkdown(page); break
+      default: return { ok: false }
+    }
+    return { ok: true }
+  })
 
   // The renderer tells us which panel is visible — annotations are routed to
   // the built-in agent only when that panel is the active one.
@@ -3643,19 +4341,36 @@ function setupIpc(): void {
   ipcMain.handle(
     'transcript:export',
     (
-      _e,
-      payload?: { events?: TranscriptEvent[]; title?: string; startedAt?: number; model?: string }
+      event,
+      payload?: { events?: TranscriptEvent[]; title?: string; startedAt?: number; model?: string;
+        externalSession?: { toolId: string; id: string } }
     ) => {
+      if (event.sender !== win?.webContents) return { ok: false }
       try {
-        const markdown = exportTranscriptMarkdown(payload?.events ?? [], {
-          title: payload?.title || 'Duplex 对话',
-          startedAt: payload?.startedAt,
+        let events = payload?.events ?? []
+        let title = payload?.title
+        let startedAt = payload?.startedAt
+        if (payload?.externalSession) {
+          const selected = currentExternalSession
+          if (!selected || selected.toolId !== payload.externalSession.toolId ||
+              selected.sessionId !== payload.externalSession.id) {
+            return { ok: false, error: mt('ext.openFailed') }
+          }
+          const messages = readExternalTranscript(selected.kind, selected.file)
+          if (!messages.length) return { ok: false, error: mt('panel.transcriptEmpty') }
+          events = messages.map(message => ({ kind: 'text', role: message.role, text: message.text, at: message.ts }))
+          title = selected.title
+          startedAt = messages[0]?.ts
+        }
+        const markdown = exportTranscriptMarkdown(events, {
+          title: title || 'Duplex 对话',
+          startedAt,
           exportedAt: Date.now(),
           appVersion: app.getVersion(),
           model: payload?.model
         })
         const stamp = localStamp()
-        const file = path.join(app.getPath('downloads'), `duplex-transcript-${stamp}.md`)
+        const file = path.join(app.getPath('downloads'), `duplex-transcript-${stamp}-${crypto.randomUUID().slice(0, 8)}.md`)
         fs.mkdirSync(path.dirname(file), { recursive: true })
         fs.writeFileSync(file, markdown, 'utf8')
         return { ok: true, file }
@@ -3696,9 +4411,12 @@ function setupIpc(): void {
         const tabId = findTabIdBySender(_e.sender)
         if (tabId == null) return
         lastHumanActivityAt.set(tabId, Date.now())
-        const ownsTask = collaboration.hasTask(tabId)
-        if (activity === 'scroll' || ownsTask) collaboration.humanActivity(tabId, activity)
-        if (activity !== 'scroll' && ownsTask) abortOperation({ tabId, writesOnly: true })
+        if (activity === 'scroll') {
+          const tab = tabs?.getTab(tabId)
+          if (tab) foregroundObservations.get(tab)?.advance()
+          collaboration.humanActivity(tabId, activity)
+        }
+        if (activity === 'inputConflict') abortOperation({ tabId, tool: 'type' })
         return
       }
       if (ev?.kind === 'ready') {
@@ -3722,30 +4440,7 @@ function setupIpc(): void {
         return
       }
       if (ev?.kind === 'takeover') {
-        const aborted = abortOperation()
-        agentRuntime?.abortForEmergency()
-        const killed = stopExternalChildren()
-        const confirms = denyAllPendingConfirms()
-        const dropped = mirror.clearInjections()
-        const newly = pauseAi()
-        mirror.setInjectionPaused(true)
-        if (newly) saveAiPaused(true)
-        hideAllVisuals(tabs?.getActive() ?? null)
-        try {
-          win?.webContents.send('emergency:stop', {
-            via: ev.via ?? 'unknown',
-            aborted,
-            killed,
-            dropped
-          })
-          win?.webContents.send('emergency:state', { paused: true })
-          win?.webContents.send('agent:confirm-cancel', {})
-        } catch {
-          /* window is going away */
-        }
-        logLine(
-          `[takeover] via ${ev.via ?? 'unknown'} (aborted=${aborted}, killed=${killed}, confirms=${confirms}, sends-dropped=${dropped}, newly-paused=${newly})`
-        )
+        emergencyStop(ev.via ?? 'unknown')
         return
       }
       if (ev?.kind === 'annotationState') {
@@ -3823,7 +4518,7 @@ function setupIpc(): void {
   ipcMain.handle('chat:send', (_e, text: string): ChatSendResult => {
     const t = String(text ?? '').trim()
     if (!t) return { ok: false }
-    maybeResumeAi()
+    if (isAiPaused()) return { ok: false, warning: mt('app.aiPausedBanner') }
     const inj = mirror.addInjection(t, 'panel', { sessionID: sessionBus.state.activeSessionID, consumerID: sessionBus.state.activeConsumerID ?? undefined })
     if (!mirror.hasConsumer()) {
       return {
@@ -3836,6 +4531,42 @@ function setupIpc(): void {
   })
 
   ipcMain.handle('theme:get', () => ({ theme: loadSettings().theme }))
+  const commitStartBackground = (background: StartPageBackground): StartPageBackgroundResult => {
+    try {
+      saveStartPageBackground(background)
+      return { ok: true, background }
+    } catch {
+      return { ok: false, error: mt('settings.saveFailed') }
+    }
+  }
+  ipcMain.handle('start-background:get', event =>
+    win && event.sender === win.webContents ? readStartPageBackground() : { mode: DEFAULT_START_PAGE_BACKGROUND_MODE }
+  )
+  ipcMain.handle('start-background:set', (event, mode: unknown): StartPageBackgroundResult => {
+    if (!win || event.sender !== win.webContents || (mode !== 'default' && mode !== 'none' && mode !== 'custom')) return { ok: false }
+    const background = readStartPageBackground()
+    if (mode === 'custom' && !background.custom) return { ok: false }
+    return commitStartBackground({ ...background, mode })
+  })
+  ipcMain.handle('start-background:pick', async (event): Promise<StartPageBackgroundResult> => {
+    const owner = win
+    if (!owner || event.sender !== owner.webContents) return { ok: false }
+    try {
+      const { canceled, filePaths } = await dialog.showOpenDialog(owner, {
+        title: mt('settings.background.choose'),
+        properties: ['openFile'],
+        filters: [{ name: 'JPEG / PNG', extensions: ['jpg', 'jpeg', 'png'] }]
+      })
+      if (canceled || !filePaths[0]) return { ok: false, canceled: true }
+      const custom = await decodeStartPageBackground(filePaths[0])
+      if (!custom) return { ok: false, error: mt('settings.background.invalid') }
+      return commitStartBackground({ mode: 'custom', custom })
+    } catch {
+      return { ok: false, error: mt('settings.background.invalid') }
+    }
+  })
+  ipcMain.handle('agent:auto-continue-get', () => ({ rounds: loadSettings().agentAutoContinueRounds }))
+  ipcMain.handle('agent:auto-continue-set', (_e, rounds: number) => saveAgentAutoContinueRounds(rounds))
 
   ipcMain.handle(
     'session:command',
@@ -3905,13 +4636,22 @@ function setupIpc(): void {
     return { ok: true, language }
   })
 
-  ipcMain.handle('agent:send', async (_e, text: string, opts?: { interrupt?: boolean }) => {
+  ipcMain.handle('agent:send', async (_e, text: string, opts?: { interrupt?: boolean; revisionTask?: { id: string; backgroundSessionId?: string } }) => {
     if (!agentRuntime) return { ok: false, error: 'agent not ready' }
     if (!activeAgentConfig()) {
       return { ok: false, error: mt('app.modelMissing') }
     }
-    maybeResumeAi()
     try {
+      if (opts?.revisionTask) {
+        const { id, backgroundSessionId } = opts.revisionTask
+        const input = String(text ?? '').trim()
+        if (!input) return { ok: false, error: mt('app.messageEmpty') }
+        const result = backgroundSessionId
+          ? parallelRunnerRef?.discussEmergencyChange(backgroundSessionId, id, input)
+          : agentRuntime.discussEmergencyChange(id, input)
+        return await result ?? { ok: false, error: mt('app.aiPausedBanner') }
+      }
+      if (isAiPaused()) return { ok: false, error: mt('app.aiPausedBanner') }
       return await agentRuntime.send(String(text ?? ''), { interrupt: opts?.interrupt === true })
     } catch (e) {
       return { ok: false, error: (e as Error)?.message ?? String(e) }
@@ -3924,17 +4664,8 @@ function setupIpc(): void {
    */
   ipcMain.handle('emergency:state-get', () => ({ paused: isAiPaused(), pausedAt: aiPausedAt() }))
 
-  ipcMain.on('emergency:resume', () => {
-    if (resumeAi()) {
-      mirror.setInjectionPaused(false)
-      saveAiPaused(false)
-      try {
-        win?.webContents.send('emergency:state', { paused: false })
-      } catch {
-        /* window is going away */
-      }
-      logLine('[takeover] AI resumed via window control')
-    }
+  ipcMain.on('emergency:resume', (event) => {
+    if (event.sender === win?.webContents) continueEmergencyTasks()
   })
 
   ipcMain.handle('agent:abort', () => {
@@ -3951,20 +4682,26 @@ function setupIpc(): void {
 
   ipcMain.handle('agent:sessions', () => agentRuntime?.listSessions() ?? [])
 
-  ipcMain.handle('agent:switch-session', (_e, id: string) =>
-    agentRuntime?.switchSession(String(id)) ?? { ok: false }
-  )
+  ipcMain.handle('agent:switch-session', (_e, id: string) => {
+    if (parallelRunnerRef?.ownsSession(id)) return { ok: false, error: mt('app.taskRunning') }
+    return agentRuntime?.switchSession(String(id)) ?? { ok: false }
+  })
 
-  ipcMain.handle('agent:delete-session', (_e, id: string) =>
-    agentRuntime?.deleteSession(String(id)) ?? { ok: false }
-  )
+  ipcMain.handle('agent:delete-session', (_e, id: string) => {
+    if (parallelRunnerRef?.ownsSession(id)) return { ok: false, error: mt('app.taskRunning') }
+    return agentRuntime?.deleteSession(String(id)) ?? { ok: false }
+  })
 
   ipcMain.handle('agent:events', () => agentRuntime?.events() ?? [])
+  ipcMain.handle('agent:report-confirm', (event, partID: string) =>
+    event.sender === win?.webContents && agentRuntime?.confirmReport(partID) === true)
+  ipcMain.handle('agent:submission-verified', (event, partID: string, pendingId: string) =>
+    event.sender === win?.webContents && agentRuntime?.verifySubmission(partID, pendingId) === true)
   ipcMain.handle('agent:tasks', listBuiltinTasks)
   ipcMain.handle('agent:task-pause', (_e, id: string, paused: boolean, backgroundSessionId?: string) =>
     backgroundSessionId
-      ? parallelRunnerRef?.setTaskPaused(backgroundSessionId, id, paused) ?? false
-      : agentRuntime?.setTaskPaused(id, paused) ?? false)
+      ? parallelRunnerRef?.setTaskPausedFromUi(backgroundSessionId, id, paused) ?? false
+      : agentRuntime?.setTaskPausedFromUi(id, paused) ?? false)
 
   ipcMain.handle('agent:providers', () => {
     const s = loadSettings()
@@ -3989,6 +4726,7 @@ function setupIpc(): void {
         authSource?: string
         allowCustomHost?: boolean
         idleTimeoutMs?: number
+        imageInput?: boolean
         clearApiKey?: boolean
       }
     ) => {
@@ -4011,6 +4749,8 @@ function setupIpc(): void {
       const list = s.agentProviders.slice()
       const idx = input?.id ? list.findIndex((p) => p.id === input.id) : -1
       const apiKeyInput = typeof input?.apiKey === 'string' ? input.apiKey.trim() : ''
+      const model = String(input?.model ?? '').trim()
+      const protocol = isLlmProtocol(input?.protocol) ? input.protocol : list[idx]?.protocol ?? 'openai-chat'
       const allowCustomHost =
         typeof input?.allowCustomHost === 'boolean' ? input.allowCustomHost : undefined
       const idleTimeoutMs =
@@ -4042,9 +4782,10 @@ function setupIpc(): void {
           ...prev,
           name: String(input?.name ?? '').trim() || prev.name || deriveName(baseUrl),
           baseUrl,
-          model: String(input?.model ?? '').trim(),
+          model,
           apiKey: apiKeyInput || prev.apiKey,
-          protocol: isLlmProtocol(input?.protocol) ? input.protocol : prev.protocol,
+          protocol,
+          imageInput: protocol === 'openai-responses' && (input.imageInput ?? (prev.baseUrl === baseUrl && prev.model === model && prev.protocol === protocol && prev.imageInput)) === true,
           authType: nextAuthType,
           authSource: nextAuthSource,
           allowCustomHost: nextAllowCustomHost,
@@ -4072,9 +4813,10 @@ function setupIpc(): void {
         id,
         name: String(input?.name ?? '').trim() || deriveName(baseUrl),
         baseUrl,
-        model: String(input?.model ?? '').trim(),
+        model,
         apiKey: apiKeyInput,
-        protocol: isLlmProtocol(input?.protocol) ? input.protocol : 'openai-chat',
+        protocol,
+        imageInput: protocol === 'openai-responses' && input.imageInput === true,
         authType,
         authSource,
         allowCustomHost,
@@ -4096,6 +4838,14 @@ function setupIpc(): void {
     if (!saved.ok) return { ok: false, error: saved.error ?? mt('settings.saveFailed') }
     logLine(`[agent] provider removed: ${String(id)}`)
     return { ok: true }
+  })
+
+  ipcMain.handle('agent:provider-test', async (event, id: string) => {
+    const provider = event.sender === win?.webContents && loadSettings().agentProviders.find(p => p.id === id)
+    if (!provider || providerTrustError(provider.authType, provider.authSource, provider.baseUrl, provider.allowCustomHost)) {
+      return { status: 'endpoint' }
+    }
+    return testProvider(provider)
   })
 
   ipcMain.handle('agent:provider-activate', (_e, id: string) => {
@@ -4130,12 +4880,20 @@ function setupIpc(): void {
     }
   })
 
-  ipcMain.handle('agent:confirm-respond', (_e, id: number, ok: boolean) => {
+  ipcMain.handle('agent:confirm-respond', (event, id: number, ok: boolean, roundRead?: boolean) => {
+    if (event.sender !== win?.webContents) return { ok: false }
     const r = pendingConfirms.get(Number(id))
-    if (r) {
-      pendingConfirms.delete(Number(id))
-      r.resolve(!!ok)
+    if (!r || (roundRead === true && (!r.allowRoundRead || ok !== true))) return { ok: false }
+    pendingConfirms.delete(Number(id))
+    if (roundRead === true) {
+      panelCodexReadGrants.add(r.owner)
+      // Bound the in-memory history of completed turns. Their IDs are never reused.
+      if (panelCodexReadGrants.size > 256) {
+        const oldest = panelCodexReadGrants.values().next().value
+        if (oldest !== undefined) panelCodexReadGrants.delete(oldest)
+      }
     }
+    r.resolve(ok === true)
     return { ok: true }
   })
 
@@ -4190,6 +4948,7 @@ function setupIpc(): void {
     if (tool.kind === 'claude') return listClaudeSessions(tool.sessionsDir)
     if (tool.kind === 'gemini' || tool.kind === 'qwen') return listGeminiSessions(tool.sessionsDir)
     if (tool.kind === 'custom') return listCustomSessions(tool.sessionsDir)
+    if (tool.kind === DEEPSEEK_HARNESS) return listHarnessSessions(tool.sessionsDir)
     return []
   })
 
@@ -4202,6 +4961,22 @@ function setupIpc(): void {
   ipcMain.handle('agents:session-send', (_e, toolId: string, message: string) =>
     sendToCurrentExternalSession(String(toolId), String(message ?? ''))
   )
+
+  ipcMain.handle('agents:browser-permission-get', (event, profile: unknown) =>
+    event.sender === win?.webContents && isBrowserPermissionProfile(profile) ? browserPermissionLevel(profile) : null
+  )
+  ipcMain.handle('agents:browser-permission-set', (event, profile: unknown, level: unknown) => {
+    if (event.sender !== win?.webContents || !isBrowserPermissionProfile(profile) || !isCodexBrowserPermissionLevel(level)) return false
+    if (level === 'dangerous') return enableHighRisk(profile)
+    highRiskEpoch++
+    revokeHighRisk(profile)
+    if (browserPermissionLevels.get(profile) !== level) {
+      browserPermissionLevels.set(profile, level)
+      panelCodexReadGrants.clear()
+    }
+    publishBrowserPermission(profile)
+    return true
+  })
 
   ipcMain.handle('agents:models', (_e, toolId: string) => {
     const tool = findAgentTool(String(toolId))
@@ -4228,11 +5003,15 @@ function setupIpc(): void {
     if (startSessionBusy || liveChildren.size > 0) {
       return { ok: false, error: mt('app.taskRunning') }
     }
-    maybeResumeAi()
+    if (isAiPaused()) return { ok: false, error: mt('app.aiPausedBanner') }
     startSessionCancelled = false
     const tool = findAgentTool(String(toolId))
     if (!tool) return { ok: false, error: mt('app.toolMissing') }
     if (!tool.available) return { ok: false, error: mt('app.toolUnavailable', { name: tool.name }) }
+    if (tool.kind === DEEPSEEK_HARNESS) {
+      const prompt = String(message ?? '').trim()
+      return prompt ? launchHarnessTurn(prompt) : { ok: false, error: mt('app.messageEmpty') }
+    }
     const probe = buildStartPlan(tool, '')
     if ('error' in probe) return { ok: false, error: probe.error }
     if (!tool.sessionsDir) return { ok: false, error: mt('app.sessionDirMissing') }
@@ -4397,7 +5176,7 @@ function setupIpc(): void {
     return { ok: true, shortcuts: effective }
   })
 
-  ipcMain.handle('emergency:keys-get', () => ({ keys: loadSettings().emergencyStopKeys }))
+  ipcMain.handle('emergency:keys-get', () => ({ keys: loadSettings().emergencyStopKeys, systemKeys: systemEmergencyKeys }))
 
   ipcMain.handle('emergency:keys-set', (_e, keys: unknown) => {
     const list: string[] = []
@@ -4423,6 +5202,7 @@ function setupIpc(): void {
     }
     const saved = saveEmergencyStopKeys(unique)
     if (!saved.ok) return { ok: false, error: saved.error ?? mt('settings.saveFailed') }
+    registerSystemEmergencyKeys(unique)
     tabs?.broadcastOverlay({ kind: 'hotkeys', keys: unique })
     return { ok: true, keys: unique }
   })
@@ -4477,6 +5257,7 @@ app.on('activate', () => {
 })
 
 app.on('will-quit', () => {
+  for (const key of systemEmergencyKeys) globalShortcut.unregister(key)
   browserSession?.flushNow()
   browserData?.flushNow()
   // agent 会话是 800ms 防抖落盘：不在这里 flush，退出瞬间的最后一条消息就丢了

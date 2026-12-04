@@ -8,7 +8,7 @@ import type { ExternalSessionState } from '../../../shared/protocol'
 export interface AgentToolInfo {
   id: string
   name: string
-  kind: 'opencode' | 'codex' | 'claude' | 'gemini' | 'qwen' | 'custom'
+  kind: 'opencode' | 'codex' | 'claude' | 'gemini' | 'qwen' | 'deepseek-harness' | 'custom'
   builtin: boolean
   available: boolean
   sessionsDir?: string
@@ -45,12 +45,14 @@ export function ExternalToolPanel({
   tool,
   onCollapse,
   onToolRemoved,
+  onExport,
   onOpenedChange
 }: {
   toolId: string
   tool: AgentToolInfo | null
   onCollapse: () => void
   onToolRemoved: () => void
+  onExport: () => void
   onOpenedChange?: (opened: { id: string; title: string } | null) => void
 }): React.JSX.Element {
   const { t } = useI18n()
@@ -210,7 +212,7 @@ export function ExternalToolPanel({
   }
 
   const available = !!tool?.available
-  const canReply = tool?.kind === 'codex' || tool?.kind === 'claude'
+  const canReply = tool?.kind === 'codex' || tool?.kind === 'claude' || tool?.kind === 'deepseek-harness'
   /** Mirrors the composer's enable rule so the hint never contradicts it. */
   const canStartFromPanel =
     available &&
@@ -218,6 +220,7 @@ export function ExternalToolPanel({
       tool?.kind === 'claude' ||
       tool?.kind === 'gemini' ||
       tool?.kind === 'qwen' ||
+      tool?.kind === 'deepseek-harness' ||
       (tool?.kind === 'custom' && !!tool?.command))
 
   return (
@@ -227,9 +230,9 @@ export function ExternalToolPanel({
         <span className="panel-status">
           {tool ? `${tool.name}${available ? '' : t('panel.notDetected')}` : t('ext.notSelectedTool')}
         </span>
-        <button className="session-btn" onClick={() => void refresh()} title={t('ext.refreshSessions')}>
-          ⟳
-        </button>
+        <button type="button" className="session-btn panel-export" data-panel-toggle="export-transcript"
+          title={t('panel.exportTranscript')} aria-label={t('panel.exportTranscript')} disabled={!opened}
+          onClick={onExport}>↓ MD</button>
         <button
           className="session-btn"
           onClick={() => {
@@ -253,8 +256,6 @@ export function ExternalToolPanel({
           »
         </button>
       </div>
-
-      {tool?.note && <div className="external-hint">{tool.note}</div>}
 
       {modelCapable && (
         <div className="model-row">

@@ -19,14 +19,21 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { cobrowseDir, readEndpoint } from '../shared/endpoint'
-import { bridgeCallerId } from '../shared/caller-id'
+import { bridgeCallerId, PANEL_AGENT_CALLER_PREFIX, PANEL_CODEX_CALLER_PREFIX } from '../shared/caller-id'
+import { externalBrowserPermissionProfile } from '../shared/codex-browser-permissions'
 import { toolDefs } from '../shared/tools'
 import type { EndpointInfo } from '../shared/protocol'
 
 declare const __dirname: string
 
 const VERSION = '0.3.0'
-const CALLER_ID = bridgeCallerId({ dataDir: cobrowseDir() })
+const panelCodex = process.env['DUPLEX_PANEL_CODEX'] === '1'
+const panelAgent = externalBrowserPermissionProfile(process.env['DUPLEX_PANEL_AGENT'])
+const CALLER_ID = panelCodex
+  ? `${PANEL_CODEX_CALLER_PREFIX}${crypto.randomUUID()}`
+  : panelAgent !== 'external'
+    ? `${PANEL_AGENT_CALLER_PREFIX}${panelAgent}:${crypto.randomUUID()}`
+    : bridgeCallerId({ dataDir: cobrowseDir() })
 
 /**
  * When the bridge runs from an installed (packaged) app it lives inside
@@ -244,10 +251,10 @@ async function callRemote(name: string, args: Record<string, unknown>): Promise<
   // A disconnected response does not prove that an action was never executed.
   // Retry reads only; replaying a submit/click can duplicate a real effect.
   const readOnly = new Set(['list_tabs', 'snapshot', 'query', 'get_html', 'read_value', 'screenshot', 'get_console', 'wait'])
-  for (let attempt = 0; attempt < (readOnly.has(name) ? 2 : 1); attempt++) {
+  for (let attempt = 0; attempt < (!panelCodex && panelAgent === 'external' && readOnly.has(name) ? 2 : 1); attempt++) {
     try {
       const c = await getClient()
-      return await c.callTool({ name, arguments: args })
+      return await c.callTool({ name, arguments: args }, undefined, { timeout: 295_000 })
     } catch (e) {
       lastErr = e
       log(`call ${name} attempt ${attempt + 1} failed:`, (e as Error)?.message ?? e)
@@ -266,7 +273,10 @@ async function callRemote(name: string, args: Record<string, unknown>): Promise<
 }
 
 async function main(): Promise<void> {
-  const server = new McpServer({ name: 'duplex', version: VERSION })
+  const server = new McpServer({ name: 'duplex', version: VERSION }, panelAgent === 'deepseek-harness' ? {
+    instructions: 'For tasks about the current browser or browsing on behalf of the user, use the Duplex MCP tools. ' +
+      'List the tabs or take a snapshot to verify the target before acting. If Duplex stops an operation or requires approval, do not repeat it through another tool.'
+  } : undefined)
   for (const def of toolDefs) {
     if (def.internal) continue
     server.registerTool(

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { FeatureInfo, FeatureStatusEntry } from '../../../shared/features'
 import { useI18n } from '../i18n'
-import './workspace-tray.css'
 
 interface AssetView {
   id: string
@@ -125,7 +124,7 @@ export function WorkspaceTray(): React.JSX.Element {
   )
 
   return (
-    <div className="ws-tray">
+    <>
       {cards.map((feature) => {
         const status = statusOf(feature.manifest.id)
         const actions =
@@ -137,7 +136,7 @@ export function WorkspaceTray(): React.JSX.Element {
           }))
         const tone = status?.tone ?? 'info'
         return (
-          <div className="ws-card" key={feature.manifest.id}>
+          <section className="ws-card ws-card--feature" key={feature.manifest.id}>
             <div className="ws-card-head">
               <span className="ws-card-title">{feature.manifest.name}</span>
               {status && (
@@ -163,11 +162,11 @@ export function WorkspaceTray(): React.JSX.Element {
                 ))}
               </div>
             )}
-          </div>
+          </section>
         )
       })}
 
-      <div className="ws-assets">
+      <section className="ws-card ws-card--assets">
         <div className="ws-assets-head">
           <span>本地资产</span>
           <span className="ws-assets-buttons">
@@ -208,12 +207,12 @@ export function WorkspaceTray(): React.JSX.Element {
             </div>
           </div>
         )}
-      </div>
+      </section>
       {featureErrors.length > 0 && (
         <div className="ws-note" title={featureErrors.join('\n')}>
           {featureErrors[featureErrors.length - 1]}
         </div>
       )}
-    </div>
+    </>
   )
 }

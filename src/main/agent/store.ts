@@ -4,7 +4,9 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
 import { cobrowseDir } from '../../shared/endpoint'
+import { writeFileAtomic } from '../../shared/atomic'
 import type { ChatMessage } from './llm'
 
 export interface AgentSession {
@@ -23,6 +25,45 @@ const MAX_UI_EVENTS = 2000
 // Safety net: unit tests must NEVER touch the user's real conversation store,
 // even if a test forgets to inject a mock store.
 const IN_TEST = typeof process !== 'undefined' && !!process.env.VITEST
+
+export interface SubmissionGuardStore {
+  get(sessionId: string): string | undefined
+  set(sessionId: string): string
+  clear(sessionId: string, pendingId: string): boolean
+}
+
+/** Independent of chat history and its backups/caps. Contains only a generated ID. */
+export function createSubmissionGuardStore(directory: () => string): SubmissionGuardStore {
+  const marker = (id: string): string => path.join(directory(), createHash('sha256').update(id).digest('hex'))
+  const get = (id: string): string | undefined => {
+    try {
+      const pendingId = fs.readFileSync(marker(id), 'utf8').trim()
+      if (!/^[0-9a-f-]{36}$/.test(pendingId)) throw new Error('提交恢复记录损坏')
+      return pendingId
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw error
+    }
+  }
+  return {
+    get,
+    set(id) {
+      if (get(id)) throw new Error('已有提交待核实')
+      const pendingId = randomUUID()
+      writeFileAtomic(marker(id), `${pendingId}\n`)
+      return pendingId
+    },
+    clear(id, pendingId) {
+      if (get(id) !== pendingId) return false
+      fs.rmSync(marker(id))
+      return true
+    }
+  }
+}
+
+export const submissionGuardStore = IN_TEST
+  ? undefined
+  : createSubmissionGuardStore(() => path.join(cobrowseDir(), 'agent-submission-guards'))
 
 function sessionsFile(): string {
   return path.join(cobrowseDir(), 'agent-sessions.json')
@@ -177,8 +218,8 @@ export function loadAgentSessions(): AgentSession[] {
   return loadAgentSessionsWithMeta().sessions
 }
 
-export function saveAgentSessions(sessions: AgentSession[]): void {
-  if (IN_TEST) return
+export function saveAgentSessions(sessions: AgentSession[]): boolean {
+  if (IN_TEST) return true
   const file = sessionsFile()
   try {
     fs.mkdirSync(cobrowseDir(), { recursive: true })
@@ -189,9 +230,11 @@ export function saveAgentSessions(sessions: AgentSession[]): void {
     const trimmed = trimSessionsForSave(sessions)
     refreshBackup(file)
     atomicWrite(file, JSON.stringify(trimmed))
+    return true
   } catch (error) {
     // Disk-full / permission / lock failures used to be swallowed whole: the
     // user saw a healthy UI and lost the session on the next restart.
     console.error('[agent-store] 会话保存失败：', (error as Error)?.message ?? error)
+    return false
   }
 }

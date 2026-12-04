@@ -13,9 +13,11 @@ export interface ToolDef {
   internal?: boolean
 }
 
+export const DEFAULT_HTML_CHARS = 8_000
+
 /** Ref targets: legacy plain form, multi-agent namespaced form, or a CSS selector. */
 const REF_TARGET_DESC =
-  'ref from snapshot: "e12" (single-agent) or "a<actor>:e12" (multi-agent session, copy exactly as shown), or a CSS selector'
+  'Snapshot ref (copy exactly) or CSS selector'
 
 export const humanStepInput = z.object({
   completed: z.string().trim().min(1).max(400).describe('Briefly state what is already done'),
@@ -27,19 +29,19 @@ export const toolDefs: ToolDef[] = [
   {
     name: 'request_human_step',
     internal: true,
-    description: 'Pause this whole built-in task and ask for one simple page action when available browser tools cannot reliably do it. The user explicitly returns control. Verify the same page after resuming.',
+    description: 'Pause for one manual page action. After explicit handoff, recheck the original page.',
     input: humanStepInput.shape
   },
   {
     name: 'list_tabs',
     description:
-      'List all open browser tabs (id, url, title, loading, active). The human sees the same tabs.',
+      'List tabs with IDs, URLs, titles and status.',
     input: {}
   },
   {
     name: 'new_tab',
     description:
-      'Open a new tab in the browser, optionally navigating to a URL. The new tab becomes the visible tab unless the user is actively using the current page.',
+      'Open a tab, in the background while the user is active.',
     input: { url: z.string().optional().describe('URL to open; omit for a blank page') }
   },
   {
@@ -55,7 +57,7 @@ export const toolDefs: ToolDef[] = [
   {
     name: 'resume_tab',
     description:
-      'Clear a stale tab lock ([LOCKED]) or a human-takeover pause ([PAUSED]) so AI work can continue on that tab. Use after those errors; it does not touch the page.',
+      'Clear a tab-level lock or pause after [LOCKED] or [PAUSED].',
     input: { tabId: z.number().describe('Tab id from list_tabs') }
   },
   {
@@ -77,26 +79,27 @@ export const toolDefs: ToolDef[] = [
   {
     name: 'snapshot',
     description:
-      'Text snapshot: compact DOM outline with [eN] refs for actionable/labeled elements, including controls nested in same-origin iframes. Pass frame to inspect one embedded document under its own site authorization. Use refs with click/type/read_value and refresh after the page or frame changes.',
+      'Read a DOM outline with actionable refs, including same-origin frames. Refresh refs after page or frame changes.',
     input: {
       tabId: z.number().optional(),
-      frame: z.string().optional().describe('The iframe ref from a snapshot, or a CSS selector matching one iframe')
+      frame: z.string().optional().describe('Iframe ref or selector, checked under its own permissions')
     }
   },
   {
     name: 'get_html',
     description:
-      'Get HTML source. Without selector: cleaned body HTML. With selector: outerHTML of the first match.',
+      'Read cleaned body HTML or the first matching element’s outerHTML. Follow nextOffset as needed.',
     input: {
       selector: z.string().optional(),
-      maxChars: z.number().optional().describe('Truncate to this many chars (default 40000)'),
+      maxChars: z.number().optional().describe(`Page size in UTF-16 units (default ${DEFAULT_HTML_CHARS})`),
+      offset: z.number().int().min(0).optional().describe('nextOffset from the previous page'),
       tabId: z.number().optional()
     }
   },
   {
     name: 'query',
     description:
-      'Query elements by CSS selector; returns details for each match (tag, id, classes, text, href, rect, visibility).',
+      'Find elements by CSS selector; returns attributes, text, bounds and visibility.',
     input: {
       selector: z.string(),
       limit: z.number().optional().describe('Max matches (default 20)'),
@@ -106,10 +109,11 @@ export const toolDefs: ToolDef[] = [
   {
     name: 'read_value',
     description:
-      'Read the live value of an input or textarea, or the rendered text of a contenteditable field. Password values are unavailable. If nextOffset is returned, repeat with that offset to read the remainder.',
+      'Read a live editable value except passwords. Follow nextOffset; expected returns an exact match and length only.',
     input: {
       target: z.string().describe(REF_TARGET_DESC),
       offset: z.number().int().min(0).optional().describe('Starting offset from the previous result'),
+      expected: z.string().optional().describe('Exact complete value to verify, including whitespace and newlines'),
       limit: z.number().int().min(1).max(4000).optional().describe('Maximum characters to return (default 1000)'),
       tabId: z.number().optional()
     }
@@ -117,7 +121,7 @@ export const toolDefs: ToolDef[] = [
   {
     name: 'screenshot',
     description:
-      'Take a PNG screenshot of the current tab for a vision-capable model. A stable viewport screenshot also returns its image size and captureId for click_at.',
+      'Capture a PNG for vision. A stable viewport image includes size and captureId for click_at.',
     input: {
       fullPage: z.boolean().optional().describe('Capture the full scrollable page (default false)'),
       tabId: z.number().optional()
@@ -126,7 +130,7 @@ export const toolDefs: ToolDef[] = [
   {
     name: 'click',
     description:
-      'Click an element, identified by a [ref] from snapshot (e.g. "e12", or "a<actor>:e12" in multi-agent sessions) or a CSS selector.',
+      'Click an element.',
     input: {
       target: z.string().describe(REF_TARGET_DESC),
       tabId: z.number().optional()
@@ -134,7 +138,7 @@ export const toolDefs: ToolDef[] = [
   },
   {
     name: 'click_at',
-    description: 'Click one point in a viewport screenshot, using that screenshot\'s pixel coordinates from the top-left corner. The captureId can be used only once. Refresh the screenshot after scrolling, resizing, or navigation.',
+    description: 'Click viewport image pixels from the top left. A captureId is single-use; refresh after view changes.',
     input: {
       captureId: z.string().describe('Capture ID from the latest viewport screenshot of this tab'),
       x: z.number().min(0).describe('Horizontal image pixel'),
@@ -145,7 +149,7 @@ export const toolDefs: ToolDef[] = [
   {
     name: 'type',
     description:
-      'Type text into an input/textarea/contenteditable, by ref or CSS selector. Optionally press Enter after.',
+      'Fill an input, textarea or contenteditable.',
     input: {
       target: z.string().describe(REF_TARGET_DESC),
       text: z.string(),
@@ -225,7 +229,7 @@ export const toolDefs: ToolDef[] = [
   {
     name: 'wait',
     description:
-      'Wait without spending model rounds. Use selector+hasValue to block until another agent fills a field, selector to wait for an element, text to wait for page text, or ms to sleep. Prefer this over repeatedly reading the page while waiting for someone else.',
+      'Wait for an element, field value or page text, or sleep. Prefer over polling.',
     input: {
       ms: z.number().optional().describe('Wait this many milliseconds (max 30000)'),
       selector: z.string().optional().describe('Wait until this CSS selector matches'),
@@ -324,7 +328,7 @@ export const toolDefs: ToolDef[] = [
   {
     name: 'run_command',
     description:
-      'Run a shell command (cmd/PowerShell on Windows) and return its output (exit code + stdout/stderr). Every command must be approved by the user in a confirmation dialog. Use it to run scripts provided by a skill (set cwd to the skill directory) or scripts you created with write_file. Starting something long-lived (a server, a watcher) is fine: commands that print nothing for silent_ms are treated as background processes and return immediately with a PID instead of blocking the turn.',
+      'Run an approved shell command and return exit status and output. Use cwd for skill scripts. Silent jobs may return a background PID.',
     input: {
       command: z.string().describe('Full command line'),
       cwd: z.string().optional().describe('Working directory (defaults to the home directory)'),
@@ -341,7 +345,7 @@ export const toolDefs: ToolDef[] = [
   {
     name: 'design_open',
     description:
-      'Open (or create) a design project in the in-app design canvas and return its outline summary. The canvas is a page you own: every node has a stable id which is also written to data-did, so you can address elements precisely across turns.',
+      'Open or create a canvas project. Nodes have stable IDs also exposed as data-did.',
     input: {
       projectId: z.string().optional().describe('Project id (default: the currently open project)'),
       name: z.string().optional().describe('Display name for a new project')
@@ -360,7 +364,7 @@ export const toolDefs: ToolDef[] = [
   {
     name: 'design_patch',
     description:
-      'Apply design patches (insert / replace / remove / update / move / token). This is the only way to modify the canvas. Nodes locked by the user reject your operations; if a patch is rejected, explain the conflict instead of retrying blindly.',
+      'Edit the canvas with insert/replace/remove/update/move/token patches. Explain locked-node conflicts before retrying.',
     input: {
       projectId: z.string().optional(),
       ops: z
@@ -404,7 +408,7 @@ export const toolDefs: ToolDef[] = [
   {
     name: 'set_site_permission',
     description:
-      'Set one permission category for one origin. Tightening (deny/ask) applies immediately. Loosening a high-risk category (media, display-capture, file-system, device, local-network) requires the user to confirm first - never assume approval, and never re-ask after a refusal. Only bare origins are accepted (scheme://host[:port], no path or query).',
+      'Set a permission for a bare origin. High-risk grants require user confirmation; honor refusals.',
     input: {
       origin: z.string().describe('Bare origin, e.g. https://meeting.tencent.com'),
       category: z

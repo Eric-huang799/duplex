@@ -1,9 +1,10 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import type {
   MirrorAnnotationEvent,
   MirrorEvent,
   MirrorSessionInfoEvent,
-  AgentTask
+  AgentTask,
+  TabInfo
 } from '../../../shared/protocol'
 import type { LocalMessage } from '../App'
 import { ToolCard } from './ToolCard'
@@ -14,7 +15,8 @@ import { ModelAccessPanel } from './ModelAccessPanel'
 import { ExternalToolPanel, type AgentToolInfo } from './ExternalToolPanel'
 import { useI18n } from '../i18n'
 import { mirrorKey } from '../../../shared/mirror-key'
-import { playbooksByCategory } from '../../../shared/playbooks'
+import { PanelWorkspace } from './PanelWorkspace'
+import { externalBrowserPermissionProfile } from '../../../shared/codex-browser-permissions'
 import type { TranscriptEvent } from '../../../shared/transcript-export'
 import type { I18nKey } from '../../../shared/i18n'
 
@@ -47,6 +49,7 @@ function saveDraft(mode: PanelMode, value: string): void {
 
 interface Props {
   width: number
+  tabs: TabInfo[]
   events: MirrorEvent[]
   localMsgs: LocalMessage[]
   onSend: (text: string) => void
@@ -57,13 +60,13 @@ interface Props {
   externalTool: string
   onExternalToolChange: (id: string) => void
   confirms: PermissionRequest[]
-  onConfirmRespond: (id: number, ok: boolean) => void
+  aiPaused: boolean
+  onConfirmRespond: (id: number, ok: boolean, roundRead?: boolean) => void
   onAgentSessionDeleted?: () => void
   initialShowProviders?: boolean
   /** 并行内置会话：运行中的会话 id 与各自的工具调用次数。 */
   parallel?: { running: string[]; counts: Record<string, number> }
   /** 一键启动两个并行会话的演示（验收用）。 */
-  onStartParallelDemo?: () => void
   /** 划词即问：主进程推来的选中文字（ts 用于去重，同一段只填一次）。 */
   selectionAsk?: { text: string; url?: string; ts: number } | null
 }
@@ -95,11 +98,50 @@ function AnnotationNotice({ ev }: { ev: MirrorAnnotationEvent }): React.JSX.Elem
 }
 
 function MirrorItem({ ev, pendingToolId }: { ev: MirrorEvent; pendingToolId?: number | null }): React.JSX.Element | null {
-  const { t, lang } = useI18n()
+  const { t } = useI18n()
   const [open, setOpen] = useState(false)
+  const [reportError, setReportError] = useState(false)
+  const [submissionReviewError, setSubmissionReviewError] = useState(false)
 
   if (ev.kind === 'annotation') {
     return <AnnotationNotice ev={ev} />
+  }
+
+  if (ev.kind === 'task-report') {
+    const unverified = ev.checks.filter(check => check.result !== 'field-verified').length
+    const pendingSubmissionId = ev.pendingSubmissionId
+    return (
+      <article className="agent-task-report" data-report-id={ev.partID}>
+        <details>
+          <summary>{t('panel.taskReport')} · {t(`panel.reportState.${ev.state}`)}
+            {unverified > 0 && ` · ${t('panel.reportUnverifiedCount', { n: unverified })}`}
+          </summary>
+          {ev.observations > 0 && <p>{t('panel.reportObservations', { n: ev.observations })}</p>}
+          {ev.tabs?.length > 0 && <p>{t('panel.reportTabs', { tabs: ev.tabs.join(', ') })}</p>}
+          {ev.checks.length > 0 && <ul>
+            {ev.checks.map((check, index) => <li key={`${index}:${check.tool}`}>
+              {check.tool}{check.tabId == null ? '' : ` · ${t('app.taskTab', { id: check.tabId })}`} · {t(`panel.reportCheck.${check.result}`)}
+            </li>)}
+          </ul>}
+          {ev.omitted > 0 && <p>{t('panel.reportOmitted', { n: ev.omitted })}</p>}
+        </details>
+        {pendingSubmissionId && <div>
+          <p>{t('panel.pendingSubmission')}</p>
+          <button type="button" className="send-btn" data-action="verify-submission" onClick={() => {
+            setSubmissionReviewError(false)
+            void window.cobrowse.agentVerifySubmission(ev.partID, pendingSubmissionId)
+              .then(ok => setSubmissionReviewError(!ok)).catch(() => setSubmissionReviewError(true))
+          }}>{t('panel.verifySubmission')}</button>
+          {submissionReviewError && <small role="alert">{t('panel.submissionReviewFailed')}</small>}
+        </div>}
+        {ev.submissionReviewed && <small>{t('panel.submissionReviewed')}</small>}
+        {ev.state === 'proposed' && <button type="button" className="send-btn" data-action="confirm-task-done" onClick={() => {
+          setReportError(false)
+          void window.cobrowse.agentConfirmReport(ev.partID).then(ok => setReportError(!ok)).catch(() => setReportError(true))
+        }}>{t('panel.confirmTaskDone')}</button>}
+        {reportError && <small role="alert">{t('panel.confirmTaskFailed')}</small>}
+      </article>
+    )
   }
   if (ev.kind === 'text') {
     const isUser = ev.role === 'user'
@@ -153,6 +195,7 @@ const MirrorItemRow = memo(MirrorItem)
 
 export function SidePanel({
   width,
+  tabs,
   events,
   localMsgs,
   onSend,
@@ -163,14 +206,14 @@ export function SidePanel({
   externalTool,
   onExternalToolChange,
   confirms,
+  aiPaused,
   onConfirmRespond,
   onAgentSessionDeleted,
   initialShowProviders,
   parallel,
-  onStartParallelDemo,
   selectionAsk
 }: Props): React.JSX.Element {
-  const { t, lang } = useI18n()
+  const { t } = useI18n()
   const [draft, setDraft] = useState(() => loadDraft(mode))
   const draftRef = useRef(draft)
   const draftModeRef = useRef(mode)
@@ -181,7 +224,6 @@ export function SidePanel({
   /** 头部模型下拉的数据源：切换模型是高频动作，不展开面板。 */
   const [providers, setProviders] = useState<Array<{ id: string; name?: string; model: string }>>([])
   const [activeProviderId, setActiveProviderId] = useState<string | null>(null)
-  const [showPlaybooks, setShowPlaybooks] = useState(false)
   const [notice, setNotice] = useState('')
   const [tools, setTools] = useState<AgentToolInfo[]>([])
   const [externalErr, setExternalErr] = useState('')
@@ -198,6 +240,13 @@ export function SidePanel({
   const [addBusy, setAddBusy] = useState(false)
   const [dismissedAgentSessionErrTs, setDismissedAgentSessionErrTs] = useState<number | null>(null)
   const [tasks, setTasks] = useState<AgentTask[]>([])
+  const [revisionTarget, setRevisionTarget] = useState('')
+  const [revisionReplies, setRevisionReplies] = useState<Record<string, string>>({})
+  const [revisionSending, setRevisionSending] = useState(false)
+  const taskKey = (task: AgentTask): string => `${task.backgroundSessionId ?? 'main'}:${task.id}`
+  const revisionTasks = tasks.filter(task => aiPaused || task.revisionStatus ||
+    (task.handoff && taskKey(task) === revisionTarget))
+  const revisionTask = revisionTasks.find(task => taskKey(task) === revisionTarget) ?? revisionTasks[0]
   const composerRef = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
@@ -333,7 +382,6 @@ export function SidePanel({
     return off
   }, [])
   const [agentReady, setAgentReady] = useState(false)
-  const [modifyNextSend, setModifyNextSend] = useState(false)
   const [agentError, setAgentError] = useState('')
   const [agentSessionMenu, setAgentSessionMenu] = useState(false)
   const [agentSessions, setAgentSessions] = useState<
@@ -363,7 +411,7 @@ export function SidePanel({
 
   const isAgent = mode === 'agent'
 
-  const refreshAgentReady = (): void => {
+  const refreshAgentReady = useCallback((): void => {
     void window.cobrowse.agentProviders().then((s) => {
       setAgentReady(s.providers.length > 0)
       setProviders(
@@ -375,7 +423,12 @@ export function SidePanel({
       )
       setActiveProviderId(s.activeId ?? s.providers[0]?.id ?? null)
     })
-  }
+  }, [])
+
+  useEffect(() => {
+    window.addEventListener('duplex:providers-changed', refreshAgentReady)
+    return () => window.removeEventListener('duplex:providers-changed', refreshAgentReady)
+  }, [refreshAgentReady])
 
   /** 头部下拉切换模型：走与面板里同一套 IPC（会持久化 activeProviderId）。 */
   const switchProvider = async (id: string): Promise<void> => {
@@ -392,7 +445,6 @@ export function SidePanel({
     if (next) {
       setSessionMenu(false)
       setShowModelAccess(false)
-      setShowPlaybooks(false)
     }
     if (next) void window.cobrowse.agentSessions().then(setAgentSessions)
   }
@@ -462,28 +514,13 @@ export function SidePanel({
 
   const displayEvents = isAgent ? agentEvents : events
 
-  /** 预置任务按语言分组；标题与正文本身已是双语数据。 */
-  const playbookGroups = useMemo(() => playbooksByCategory(lang), [lang])
-
-  /**
-   * 预置任务"点一下就发"。
-   * agent 模式直接发送，不走 draft（setState 是异步的，先写 draft 再 send 会读到旧值）；
-   * 其它模式只把指令填进输入框，让用户自己确认后再发。
-   */
-  const startPlaybook = (prompt: string): void => {
-    setShowPlaybooks(false)
-    if (isAgent) {
-      void window.cobrowse.agentSend(prompt)
-      return
-    }
-    updateDraft(prompt)
-  }
-
   /** 把当前会话映射成导出事件并写成 Markdown（文件名与落盘都在主进程）。 */
   const exportTranscript = async (): Promise<void> => {
     const mapped: TranscriptEvent[] = []
     let startedAt = 0
-    for (const raw of displayEvents) {
+    const externalSession = mode === 'external' && externalOpened
+      ? { toolId: externalTool, id: externalOpened.id } : undefined
+    for (const raw of externalSession ? [] : displayEvents) {
       const ev = raw as unknown as Record<string, unknown>
       const ts = typeof ev.ts === 'number' ? ev.ts : 0
       if (!startedAt && ts) startedAt = ts
@@ -518,6 +555,8 @@ export function SidePanel({
     }
     const result = await window.cobrowse.transcriptExport({
       events: mapped,
+      externalSession,
+      model: isAgent ? providers.find(provider => provider.id === activeProviderId)?.model : undefined,
       ...(startedAt ? { startedAt } : {})
     })
     setNotice(
@@ -547,9 +586,10 @@ export function SidePanel({
       extKind === 'claude' ||
       extKind === 'gemini' ||
       extKind === 'qwen' ||
+      extKind === 'deepseek-harness' ||
       (extKind === 'custom' && !!extToolInfo?.command))
   /** Codex / Claude Code sessions can be continued from the panel. */
-  const extCanReply = extKind === 'codex' || extKind === 'claude'
+  const extCanReply = extKind === 'codex' || extKind === 'claude' || extKind === 'deepseek-harness'
   const extReplyReady = extCanReply && !!externalOpened
 
   const send = (): void => {
@@ -585,10 +625,22 @@ export function SidePanel({
     }
     if (isAgent) {
       setAgentError('')
-      void window.cobrowse.agentSend(text, modifyNextSend ? { interrupt: true } : undefined).then((res) => {
+      if (aiPaused || revisionTask) {
+        if (!revisionTask || revisionSending) return
+        setRevisionSending(true)
+        void window.cobrowse.agentSend(text, { revisionTask }).then((result) => {
+          if (result.ok) {
+            setRevisionReplies(replies => ({ ...replies, [taskKey(revisionTask)]: result.reply ?? '' }))
+            clearDraftIfUnchanged(text)
+          } else {
+            setAgentError(result.error ?? t('panel.sendFailed'))
+          }
+        }).catch(() => setAgentError(t('panel.sendFailed'))).finally(() => setRevisionSending(false))
+        return
+      }
+      void window.cobrowse.agentSend(text).then((res) => {
         if (res.ok) {
           clearDraftIfUnchanged(text)
-          setModifyNextSend(false)
           return
         }
         if (res.error) setAgentError(res.error)
@@ -656,29 +708,16 @@ export function SidePanel({
     if (next) {
       setAgentSessionMenu(false)
       setShowModelAccess(false)
-      setShowPlaybooks(false)
     }
     if (next) void window.cobrowse.sessionCommand({ action: 'list' })
   }
 
-  /** 「模型与授权」与预置任务互斥：同一时刻只允许一个头部下拉打开。 */
   const toggleModelAccess = (): void => {
     const next = !showModelAccess
     setShowModelAccess(next)
     if (next) {
       setSessionMenu(false)
       setAgentSessionMenu(false)
-      setShowPlaybooks(false)
-    }
-  }
-
-  const togglePlaybooks = (): void => {
-    const next = !showPlaybooks
-    setShowPlaybooks(next)
-    if (next) {
-      setSessionMenu(false)
-      setAgentSessionMenu(false)
-      setShowModelAccess(false)
     }
   }
 
@@ -737,6 +776,9 @@ export function SidePanel({
     }
   }
 
+  const selectedTool = mode === 'external' ? tools.find(tool => tool.id === externalTool) : undefined
+  const permissionProfile = isAgent ? 'builtin' : externalBrowserPermissionProfile(selectedTool?.kind)
+
   return (
     <div className="panel" style={{ width }}>
       <div className="mode-bar">
@@ -788,7 +830,7 @@ export function SidePanel({
         </select>
       </div>
 
-      {isAgent ? (
+      {isAgent ? (<>
         <div className="panel-header">
           <span className={`dot ${agentSessionState === 'busy' ? 'busy' : agentConfigured ? 'ok' : 'idle'}`} />
           <span className="panel-status">
@@ -806,45 +848,15 @@ export function SidePanel({
               ⚡{parallel.running.length}
             </span>
           )}
-          {/* 模型选择单独放在头部：切换模型是高频动作，不该每次都展开面板 */}
-          {isAgent && providers.length > 0 && (
-            <select
-              className="session-btn model-pick"
-              title={t('panel.modelSelect')}
-              value={activeProviderId ?? ''}
-              onChange={(e) => void switchProvider(e.target.value)}
-              style={{ maxWidth: 150, padding: '2px 4px', fontSize: 11 }}
-            >
-              {providers.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name || p.model}
-                </option>
-              ))}
-            </select>
-          )}
-          <button
-            className="session-btn"
-            data-panel-toggle="model-access"
-            onClick={toggleModelAccess}
-            title={t('panel.modelAccess')}
-          >
-            ⚙
-          </button>
-          <button
-            className="session-btn"
-            data-panel-toggle="playbooks"
-            onClick={togglePlaybooks}
-            title={t('panel.playbooks')}
-          >
-            ⚡
-          </button>
-          <button
-            className="session-btn"
+          <button type="button"
+            className="session-btn panel-export"
             data-panel-toggle="export-transcript"
             onClick={() => void exportTranscript()}
             title={t('panel.exportTranscript')}
+            aria-label={t('panel.exportTranscript')}
+            disabled={!displayEvents.some(event => event.kind === 'text' || event.kind === 'tool')}
           >
-            📄
+            ↓ MD
           </button>
           <button className="session-btn" onClick={toggleAgentSessions} title={t('panel.historyChats')}>
             ☰
@@ -853,18 +865,29 @@ export function SidePanel({
             »
           </button>
         </div>
-      ) : mode === 'external' ? (
+        <div className="model-row">
+          <label className="model-row-label" htmlFor="builtin-model">{t('ext.model')}</label>
+          <select id="builtin-model" className="model-select" value={activeProviderId ?? ''}
+            disabled={!providers.length} onChange={event => void switchProvider(event.target.value)}>
+            {!activeProviderId && <option value="">{t('panel.agentUnconfigured')}</option>}
+            {providers.map(provider => <option key={provider.id} value={provider.id}>{provider.name || provider.model}</option>)}
+          </select>
+          <button type="button" className="model-sync" data-panel-toggle="model-access"
+            onClick={toggleModelAccess} title={t('panel.modelAccess')}>{t('panel.modelAccess')}</button>
+        </div>
+      </>) : mode === 'external' ? (
         <ExternalToolPanel
           toolId={externalTool}
-          tool={tools.find((t) => t.id === externalTool) ?? null}
+          tool={selectedTool ?? null}
           onCollapse={onCollapse}
+          onExport={() => void exportTranscript()}
           onOpenedChange={setExternalOpened}
           onToolRemoved={() => {
             void refreshTools()
             onModeChange('opencode')
           }}
         />
-      ) : (
+      ) : (<>
         <div className="panel-header">
           <span className={`dot ${busy ? 'busy' : connected ? 'ok' : 'idle'}`} />
           <span className="panel-status">
@@ -876,6 +899,10 @@ export function SidePanel({
                   ? t('panel.aiConnected')
                   : t('panel.aiWaiting')}
           </span>
+          <button type="button" className="session-btn panel-export" data-panel-toggle="export-transcript"
+            title={t('panel.exportTranscript')} aria-label={t('panel.exportTranscript')}
+            disabled={!visibleEvents.some(event => event.kind === 'text' || event.kind === 'tool')}
+            onClick={() => void exportTranscript()}>↓ MD</button>
           <button
             className="session-btn"
             onClick={toggleSessionMenu}
@@ -890,7 +917,7 @@ export function SidePanel({
             »
           </button>
         </div>
-      )}
+      </>)}
 
       {!isAgent && mode !== 'external' && sessionMenu && (
         <>
@@ -962,57 +989,14 @@ export function SidePanel({
       )}
 
       {/* 头部下拉：浮在内容之上，点击遮罩关闭；同一时刻只开一个 */}
-      {(showModelAccess || showPlaybooks) && (
+      {showModelAccess && (
         <>
           <div
             className="panel-pop-backdrop"
-            onClick={() => {
-              setShowModelAccess(false)
-              setShowPlaybooks(false)
-            }}
+            onClick={() => setShowModelAccess(false)}
           />
           <div className="panel-pop">
-            {showModelAccess && (
-              <ModelAccessPanel
-                onClose={() => setShowModelAccess(false)}
-                onChanged={refreshAgentReady}
-              />
-            )}
-            {showPlaybooks && (
-              <div style={{ padding: '8px 12px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                  <strong style={{ fontSize: 12.5 }}>{t('panel.playbooks')}</strong>
-                  <button className="session-btn" onClick={() => setShowPlaybooks(false)}>✕</button>
-                </div>
-                {onStartParallelDemo && (
-                  <button
-                    className="session-btn"
-                    style={{ width: '100%', marginBottom: 8, justifyContent: 'center' }}
-                    onClick={() => {
-                      onStartParallelDemo()
-                      setShowPlaybooks(false)
-                    }}
-                  >
-                    ⚡ {t('panel.parallelDemo')}
-                  </button>
-                )}
-                {playbookGroups.map((group) => (
-                  <div key={group.category} style={{ marginBottom: 8 }}>
-                    <div style={{ fontSize: 10.5, opacity: 0.65, marginBottom: 3 }}>{group.category}</div>
-                    {group.items.map((item) => (
-                      <button
-                        key={item.id}
-                        onClick={() => startPlaybook(item.prompt[lang])}
-                        style={{ display: 'flex', justifyContent: 'space-between', gap: 8, width: '100%', textAlign: 'left', padding: '5px 8px', marginBottom: 3, borderRadius: 7, border: '1px solid var(--border, rgba(255,255,255,.12))', background: 'transparent', color: 'inherit', cursor: 'pointer', fontSize: 11.5 }}
-                      >
-                        <span>{item.title[lang]}</span>
-                        <span style={{ opacity: 0.55, flex: '0 0 auto' }}>{t('panel.playbookEta', { n: item.etaMinutes })}</span>
-                      </button>
-                    ))}
-                  </div>
-                ))}
-              </div>
-            )}
+            <ModelAccessPanel onClose={() => setShowModelAccess(false)} onChanged={refreshAgentReady} />
           </div>
         </>
       )}
@@ -1023,7 +1007,9 @@ export function SidePanel({
         </div>
       )}
 
-      {isAgent && <WorkspaceTray />}
+      <PanelWorkspace key={permissionProfile} profile={permissionProfile}>
+        {isAgent && <WorkspaceTray />}
+      </PanelWorkspace>
 
       <div className="panel-list" ref={listRef} onScroll={onScroll}>
         {isAgent ? (
@@ -1219,19 +1205,55 @@ export function SidePanel({
                     {task.handoff.uncertain && <><dt>{t('panel.handoffUncertain')}</dt><dd>{task.handoff.uncertain}</dd></>}
                   </dl>
                 )}
+                {(task.tabId != null || task.lastTool) && <small className="agent-task-context">
+                  {[
+                    task.tabId != null ? (tabs.find(tab => tab.id === task.tabId)?.title || t('panel.taskTab', { n: task.tabId })) : '',
+                    task.lastTool ? t('panel.taskLastTool', { tool: task.lastTool }) : ''
+                  ].filter(Boolean).join(' · ')}
+                </small>}
+                {task.submissionUnverified && <small className="agent-task-context">{t('panel.taskSubmissionUnverified')}</small>}
+                {task.handoffBlocked && <small className="agent-task-context" role="status">
+                  {t(task.handoffBlocked === 'changed' ? 'panel.handoffPageChanged' : 'panel.handoffPageClosed')}
+                </small>}
+                {task.stoppedAt && <small className="agent-task-context">
+                  {t(task.stoppedAt.tool ? 'panel.stoppedAtTool' : 'panel.stoppedDuringPlanning', { tool: task.stoppedAt.tool ?? '' })}
+                  {task.stoppedAt.resultUnverified && ` · ${t('panel.stoppedResultUnverified')}`}
+                </small>}
+                {task.revisionStatus === 'needs-detail' && <small>{t('panel.taskNeedsDetail')}</small>}
               </div>
               {task.handoff && (
                 <button type="button" className="send-btn" onClick={() => {
                   if (task.handoff) void window.cobrowse.tabAction({ type: 'switchTab', tabId: task.handoff.tabId })
                 }}>{t('panel.handoffOpenTab')}</button>
               )}
-              <button type="button" className="send-btn" onClick={() => void window.cobrowse.agentPauseTask(task.id, !task.paused, task.backgroundSessionId)}>
-                {t(task.handoff ? 'panel.handoffReturn' : task.paused ? 'panel.resumeTask' : 'panel.pauseTask')}
-              </button>
+              {task.handoff && !aiPaused && <>
+                <button type="button" className="send-btn" data-handoff-revise
+                  onClick={() => {
+                    setRevisionTarget(taskKey(task))
+                    composerRef.current?.focus()
+                  }}>
+                  {t('panel.reviseStoppedTask')}
+                </button>
+                <button type="button" className="send-btn"
+                  disabled={revisionSending || Boolean(task.revisionStatus && task.revisionStatus !== 'ready')}
+                  onClick={() => void window.cobrowse.agentPauseTask(task.id, false, task.backgroundSessionId)
+                    .then(returned => { if (returned) setRevisionTarget('') })}>
+                  {t('panel.handoffReturn')}
+                </button>
+              </>}
             </li>
           ))}
         </ul>
       )}
+      {isAgent && revisionTask && <div className="composer">
+        <label>
+          {t('panel.reviseStoppedTask')}
+          <select value={taskKey(revisionTask)} onChange={event => setRevisionTarget(event.target.value)} disabled={revisionSending}>
+            {revisionTasks.map(task => <option key={taskKey(task)} value={taskKey(task)}>{task.text}</option>)}
+          </select>
+        </label>
+        {revisionReplies[taskKey(revisionTask)] && <p role="status">{revisionReplies[taskKey(revisionTask)]}</p>}
+      </div>}
       <div className="composer">
         <textarea
           ref={composerRef}
@@ -1243,7 +1265,7 @@ export function SidePanel({
           placeholder={
             isAgent
               ? agentConfigured
-                ? t('panel.inputAgent')
+                ? t(revisionTask ? 'panel.enterTaskChanges' : 'panel.inputAgent')
                 : t('panel.configureFirst')
               : mode === 'external'
                 ? extReplyReady
@@ -1261,44 +1283,21 @@ export function SidePanel({
             send()
           }}
         />
-        {isAgent && agentSessionState === 'busy' ? (
-          <div className="composer-actions">
-            <button
-              className="send-btn stop"
-              title={t('panel.generatingHint')}
-              onClick={() => void window.cobrowse.agentAbort()}
-            >
-              {t('panel.stop')}
-            </button>
-            <button className="send-btn" onClick={() => {
-              setModifyNextSend(true)
-              void window.cobrowse.agentAbort()
-              composerRef.current?.focus()
-            }}>{t('panel.pauseModify')}</button>
-            <button className="send-btn" disabled={!draft.trim()} onClick={send}>{t('panel.queueFollowup')}</button>
-          </div>
+        {isAgent && !aiPaused && !revisionTask && agentSessionState === 'busy' ? (
+          <button className="send-btn" disabled={!draft.trim()} onClick={send}>{t('panel.queueFollowup')}</button>
         ) : mode === 'external' && (externalPending || agentChildren > 0) ? (
-          <button
-            className="send-btn stop"
-            title={t('panel.emergencyStopTitle')}
-            onClick={() => {
-              setExternalPending(false)
-              void window.cobrowse.agentsStop()
-            }}
-          >
-            {t('panel.stop')}
-          </button>
+          <span role="status">{t(externalPending && !extReplyReady ? 'panel.starting' : 'panel.externalRunning')}</span>
         ) : (
           <button
             className="send-btn"
             onClick={send}
             disabled={
               !draft.trim() ||
-              (isAgent && !agentConfigured) ||
+              (isAgent && (!agentConfigured || revisionSending || (aiPaused && !revisionTask))) ||
               (mode === 'external' && (externalPending || (!extReplyReady && !externalCanStart)))
             }
           >
-            {externalPending ? (extReplyReady ? t('panel.sending') : t('panel.starting')) : isAgent && modifyNextSend ? t('panel.sendModify') : t('panel.send')}
+            {t('panel.send')}
           </button>
         )}
       </div>

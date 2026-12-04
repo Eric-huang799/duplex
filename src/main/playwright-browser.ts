@@ -8,6 +8,7 @@ import type { Tab } from './tabs'
 import * as cdp from './cdp'
 import * as scripts from './page-scripts'
 import { currentCaller } from './collaboration'
+import type { ForegroundPageInput } from './foreground-input'
 import { interruptibleSleep, operationSignal, TASK_PAUSE_REASON } from './interrupt'
 import { overlaySend } from './overlay'
 import {
@@ -155,6 +156,28 @@ async function authorizeFrame(frame: Frame, url: string, authorize?: FrameAuthor
   await authorize(url)
   checkCancelled()
   if (frame.isDetached() || frame.url() !== url) throw new Error('iframe 已换页，请重新 snapshot')
+}
+
+async function focusedFramePath(page: Page): Promise<Array<{ frame: Frame; url: string }>> {
+  const path = [{ frame: page.mainFrame(), url: page.url() }]
+  for (let current = path[0].frame; ;) {
+    checkCancelled()
+    const handle = await current.evaluateHandle(() => {
+      let active = document.activeElement
+      while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement
+      return active instanceof HTMLIFrameElement || active instanceof HTMLFrameElement ? active : null
+    })
+    try {
+      const element = handle.asElement()
+      if (!element) return path
+      const child = await element.contentFrame()
+      if (!child) throw new Error('焦点所在 iframe 暂不可用，请重新观察页面')
+      path.push({ frame: child, url: child.url() })
+      current = child
+    } finally {
+      await handle.dispose().catch(() => undefined)
+    }
+  }
 }
 
 export async function snapshotFrame(tab: Tab, selector: string, expression: string, scope: RefScope) {
@@ -391,10 +414,32 @@ async function domClick(locator: Locator): Promise<unknown> {
   try {
     checkCancelled()
     return await target.evaluate(el => {
-      if (!el.isConnected || ('disabled' in el && el.disabled)) throw new Error('目标已不可操作，请重新观察')
+      if (!el.isConnected || !el.checkVisibility({ visibilityProperty: true }) ||
+          el.closest('[inert]') || ('disabled' in el && el.disabled)) {
+        throw new Error('目标已不可操作，请重新观察')
+      }
+      // Scrolled-out controls can be addressed by a locator without moving the
+      // user's page. An on-screen control covered by another element is blocked.
+      const rect = el.getBoundingClientRect()
+      const x = rect.left + rect.width / 2
+      const y = rect.top + rect.height / 2
+      const view = el.ownerDocument.defaultView
+      if (view && x >= 0 && x < view.innerWidth && y >= 0 && y < view.innerHeight) {
+        let hit = el.ownerDocument.elementFromPoint(x, y)
+        while (hit?.shadowRoot) {
+          const inner = hit.shadowRoot.elementFromPoint(x, y)
+          if (!inner || inner === hit) break
+          hit = inner
+        }
+        while (hit && hit !== el) {
+          const root = hit.getRootNode()
+          hit = hit.assignedSlot ?? hit.parentElement ?? (root instanceof ShadowRoot ? root.host : null)
+        }
+        if (hit !== el) throw new Error('目标被遮挡，请重新观察页面')
+      }
       if (el instanceof HTMLElement) el.click()
       else el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-      return { clicked: true, mode: 'dom', note: '人工正在滚动，已保留焦点和页面位置' }
+      return { clicked: true, mode: 'dom', note: '已保留用户焦点和页面位置' }
     })
   } finally {
     await target.dispose().catch(() => undefined)
@@ -437,9 +482,11 @@ function assertUploadAllowed(files: string[]): void {
 async function inputAction(
   tab: Tab,
   locator: Locator,
-  mode: 'click' | 'hover'
+  mode: 'click' | 'hover',
+  foreground?: ForegroundPageInput
 ): Promise<{ x: number; y: number } | null> {
   const wc = tab.view.webContents
+  if (!wc.isFocused()) return null
   const readPoint = (el: Element): { x: number; y: number; ok: boolean } => {
     const rect = el.getBoundingClientRect()
     const style = window.getComputedStyle(el)
@@ -465,16 +512,14 @@ async function inputAction(
   if (!point || !point.ok) {
     // 不可见/在 iframe 内/不在视口：先尝试滚进来再判断一次
     checkCancelled()
+    foreground?.check()
     await locator.scrollIntoViewIfNeeded({ timeout: 300 }).catch(() => undefined)
     point = await locator.evaluate(readPoint).catch(() => null)
     if (!point || !point.ok) return null
   }
   checkCancelled()
-  try {
-    wc.focus()
-  } catch {
-    /* 窗口可能正在失焦，仍然发送 */
-  }
+  foreground?.check()
+  if (!wc.isFocused()) return null
   wc.sendInputEvent({ type: 'mouseMove', x: point.x, y: point.y })
   if (mode === 'hover') return { x: point.x, y: point.y }
   wc.sendInputEvent({ type: 'mouseDown', x: point.x, y: point.y, button: 'left', clickCount: 1 })
@@ -493,9 +538,13 @@ async function inputTypeInProcess(
   tab: Tab,
   locator: Locator,
   text: string,
-  clear: boolean
+  clear: boolean,
+  foreground?: ForegroundPageInput
 ): Promise<{ value: string } | null> {
   checkCancelled()
+  foreground?.check()
+  const wc = tab.view.webContents
+  if (!wc.isFocused()) return null
   const prepared = await locator
     .evaluate((el, opts) => {
       if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) || el.disabled || el.readOnly) {
@@ -512,9 +561,10 @@ async function inputTypeInProcess(
     .catch(() => null)
   if (!prepared || !prepared.ok) return null
 
-  const wc = tab.view.webContents
   for (const ch of Array.from(text)) {
     if (isCancelled()) break
+    foreground?.check()
+    if (!wc.isFocused()) throw new Error('浏览器输入焦点已变化，请核对字段当前内容后再继续')
     wc.sendInputEvent({ type: 'char', keyCode: ch })
     await interruptibleSleep(2)
   }
@@ -535,6 +585,8 @@ function getViewport(page: Page) {
       const changed = (): void => { changes.count++ }
       window.addEventListener('scroll', changed, { capture: true, passive: true })
       window.addEventListener('resize', changed, { passive: true })
+      window.visualViewport?.addEventListener('scroll', changed, { passive: true })
+      window.visualViewport?.addEventListener('resize', changed, { passive: true })
     }
     return {
       document: performance.timeOrigin,
@@ -544,6 +596,9 @@ function getViewport(page: Page) {
       scrollX,
       scrollY,
       devicePixelRatio,
+      visualScale: window.visualViewport?.scale,
+      visualOffsetX: window.visualViewport?.offsetLeft,
+      visualOffsetY: window.visualViewport?.offsetTop,
       revision: host.__duplexViewportChanges.count
     }
   })
@@ -553,24 +608,146 @@ type Viewport = Awaited<ReturnType<typeof getViewport>>
 interface ViewportCapture {
   id: string
   viewport: Viewport
+  foregroundRevision?: number
   imageWidth: number
   imageHeight: number
 }
 const viewportCaptures = new WeakMap<Tab, Map<string, ViewportCapture>>()
 
-export async function performPageAction(tab: Tab, name: string, args: Record<string, unknown>, authorizeFrame?: FrameAuthorizer): Promise<unknown> {
+interface CoordinateFrame {
+  frame: Frame
+  url: string
+  document: number
+  x: number
+  y: number
+}
+
+async function coordinateFramePath(
+  page: Page, x: number, y: number, authorizer?: FrameAuthorizer, expected?: CoordinateFrame[]
+): Promise<CoordinateFrame[]> {
+  const path: CoordinateFrame[] = []
+  let frame = page.mainFrame()
+  for (;;) {
+    checkCancelled()
+    const url = frame.url()
+    const original = expected?.[path.length]
+    if (expected && (!original || original.frame !== frame || original.url !== url || original.x !== x || original.y !== y)) {
+      throw new Error('坐标下的页面已变化，请重新截图再点击')
+    }
+    if (!expected && path.length > 0) await authorizeFrame(frame, url, authorizer)
+    const document = await frame.evaluate(() => performance.timeOrigin)
+    if (original && document !== original.document) throw new Error('坐标下的页面已重新加载，请重新截图再点击')
+    path.push({ frame, url, document, x, y })
+
+    const hit = await frame.evaluateHandle(({ x, y }) => {
+      let element = window.document.elementFromPoint(x, y)
+      while (element?.shadowRoot) {
+        const inner = element.shadowRoot.elementFromPoint(x, y)
+        if (!inner || inner === element) break
+        element = inner
+      }
+      return element
+    }, { x, y })
+    try {
+      const element = hit.asElement()
+      if (!element) throw new Error('截图坐标当前无法命中页面元素，请重新截图')
+      const point = await element.evaluate((target, { x, y }) => {
+        if (['FENCEDFRAME', 'OBJECT', 'EMBED', 'WEBVIEW'].includes(target.tagName)) return { unsupported: true }
+        if (!(target instanceof HTMLIFrameElement || target instanceof HTMLFrameElement)) return null
+        // The mapping uses a bounding rectangle, which is only exact for axis-aligned frames.
+        let ancestor: Element | null = target
+        while (ancestor) {
+          const style = getComputedStyle(ancestor)
+          if (style.rotate !== 'none' || style.scale !== 'none' || style.perspective !== 'none') return { unsupported: true }
+          if (style.transform !== 'none') {
+            const matrix = new DOMMatrixReadOnly(style.transform)
+            if (!matrix.is2D || matrix.b !== 0 || matrix.c !== 0 || matrix.a <= 0 || matrix.d <= 0) return { unsupported: true }
+          }
+          const root = ancestor.getRootNode()
+          ancestor = ancestor.parentElement ?? (root instanceof ShadowRoot ? root.host : null)
+        }
+        const rect = target.getBoundingClientRect()
+        const paddingLeft = parseFloat(getComputedStyle(target).paddingLeft) || 0
+        const paddingTop = parseFloat(getComputedStyle(target).paddingTop) || 0
+        return {
+          x: (x - rect.left) * target.offsetWidth / rect.width - target.clientLeft - paddingLeft,
+          y: (y - rect.top) * target.offsetHeight / rect.height - target.clientTop - paddingTop
+        }
+      }, { x, y })
+      if (!point) {
+        if (expected && expected.length !== path.length) throw new Error('坐标下的嵌入页面已变化，请重新截图再点击')
+        return path
+      }
+      if ('unsupported' in point) throw new Error('这个嵌入页面无法可靠定位坐标，请用页面快照中的元素编号操作')
+      const nested = await element.contentFrame()
+      if (!nested || !Number.isFinite(point.x) || !Number.isFinite(point.y)) throw new Error('坐标对应的嵌入页面暂不可用，请重新截图')
+      frame = nested
+      x = point.x
+      y = point.y
+    } finally {
+      await hit.dispose().catch(() => undefined)
+    }
+  }
+}
+
+async function coordinateMouseSession(page: Page, path: CoordinateFrame[]) {
+  for (const target of path.slice(1).reverse()) {
+    try {
+      return { target, session: await page.context().newCDPSession(target.frame) }
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes('does not have a separate CDP session')) throw error
+    }
+  }
+  return null
+}
+
+async function dragPoint(page: Page, locator: Locator, authorizer?: FrameAuthorizer): Promise<{ x: number; y: number } | null> {
+  checkCancelled()
+  const element = await locator.elementHandle({ timeout: 200 })
+  try {
+    const box = await element.boundingBox()
+    if (!box || box.width < 1 || box.height < 1) return null
+    const unobscured = await element.evaluate(target => {
+      const rect = target.getBoundingClientRect()
+      const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2
+      let hit = target.ownerDocument.elementFromPoint(x, y)
+      while (hit?.shadowRoot) {
+        const inner = hit.shadowRoot.elementFromPoint(x, y)
+        if (!inner || inner === hit) break
+        hit = inner
+      }
+      while (hit) {
+        if (hit === target) return true
+        const root = hit.getRootNode()
+        hit = hit.assignedSlot ?? hit.parentElement ?? (root instanceof ShadowRoot ? root.host : null)
+      }
+      return false
+    })
+    if (!unobscured) return null
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    const path = await coordinateFramePath(page, point.x, point.y, authorizer)
+    return path.at(-1)?.frame === await element.ownerFrame() ? point : null
+  } finally {
+    await element.dispose().catch(() => undefined)
+  }
+}
+
+export async function performPageAction(
+  tab: Tab, name: string, args: Record<string, unknown>, frameAuthorizer?: FrameAuthorizer, foreground?: ForegroundPageInput
+): Promise<unknown> {
   checkCancelled()
   const page = await pageForTab(tab)
   const target = String(args.target ?? '')
   // Snapshot refs are namespaced per caller; the fingerprint is checked in the
   // main-process registry against a read-only page probe.
-  const scope: RefScope = { tabId: tab.id, actorId: currentCaller(), registry: refRegistry, authorizeFrame }
+  const scope: RefScope = { tabId: tab.id, actorId: currentCaller(), registry: refRegistry, authorizeFrame: frameAuthorizer }
   const locator = target ? await locatorForTarget(page, target, scope) : null
   switch (name) {
     case 'click_at': {
+      foreground?.check()
       const captures = viewportCaptures.get(tab)
       const capture = captures?.get(scope.actorId)
-      if (!capture || capture.id !== args.captureId) throw new Error('截图已失效，请重新获取该标签页的视口截图')
+      if (!captures || !capture || capture.id !== args.captureId) throw new Error('截图已失效，请重新获取该标签页的视口截图')
       const imageX = Number(args.x), imageY = Number(args.y)
       if (!Number.isFinite(imageX) || !Number.isFinite(imageY) || imageX < 0 || imageY < 0 ||
           imageX >= capture.imageWidth || imageY >= capture.imageHeight) {
@@ -582,18 +759,41 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
       }
       const x = imageX * capture.viewport.viewportWidth / capture.imageWidth
       const y = imageY * capture.viewport.viewportHeight / capture.imageHeight
-      await withAiInput(page, { kind: 'pointer', gestureId: capture.id, x, y }, async () => {
+      const verifyCapture = async (): Promise<void> => {
         const viewport = await getViewport(page)
         checkCancelled()
+        foreground?.check()
         if (captures?.get(scope.actorId) !== capture) throw new Error('截图已失效，请重新截图再点击')
-        if (JSON.stringify(viewport) !== JSON.stringify(capture.viewport)) {
+        if (capture.foregroundRevision !== foreground?.revision() || JSON.stringify(viewport) !== JSON.stringify(capture.viewport)) {
+          cdp.logIo(`[io] 截图视口已变化：${Object.keys(viewport).filter(key => viewport[key as keyof Viewport] !== capture.viewport[key as keyof Viewport]).join(', ')}`)
           captures.delete(scope.actorId)
           throw new Error('页面或视口已变化，请重新截图再点击')
         }
-        // Consume before dispatch so an uncertain response cannot repeat a click.
-        captures.delete(scope.actorId)
-        await page.mouse.click(x, y)
-      })
+      }
+      await verifyCapture()
+      const path = await coordinateFramePath(page, x, y, frameAuthorizer)
+      const direct = await coordinateMouseSession(page, path)
+      try {
+        await withAiInput(page, { kind: 'pointer', gestureId: capture.id, x, y }, async () => {
+          await verifyCapture()
+          await coordinateFramePath(page, x, y, frameAuthorizer, path)
+          await verifyCapture()
+          // Consume before dispatch so an uncertain response cannot repeat a click.
+          captures.delete(scope.actorId)
+          if (!direct) {
+            await page.mouse.click(x, y)
+            return
+          }
+          const pointer = { x: direct.target.x, y: direct.target.y, button: 'left', clickCount: 1 } as const
+          try {
+            await direct.session.send('Input.dispatchMouseEvent', { ...pointer, type: 'mousePressed', buttons: 1 })
+          } finally {
+            await direct.session.send('Input.dispatchMouseEvent', { ...pointer, type: 'mouseReleased', buttons: 0 })
+          }
+        })
+      } finally {
+        await direct?.session.detach().catch(() => undefined)
+      }
       overlaySend(tab, { kind: 'clickFx', x, y })
       const payload = { clicked: true, x: imageX, y: imageY }
       return isCancelled() ? performedButCancelled('坐标点击', payload) : payload
@@ -601,6 +801,8 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
     case 'click':
     case 'dblclick':
     case 'hover': {
+      if (name === 'click' && foreground && !foreground.canDispatch()) return domClick(locator!)
+      foreground?.check()
       const ready = await waitReady(locator!, page, name === 'hover' ? 'hover' : 'click')
       if (!ready) {
         if (name === 'click') { const result = await domClick(locator!); await showTarget(tab, locator!, name); return result }
@@ -619,11 +821,13 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
       let inProcess: { x: number; y: number } | null = null
       try {
         await withAiInput(page, marker, async () => {
+          foreground?.check()
           if (inputPath !== 'cdp' && name !== 'dblclick') {
-            inProcess = await inputAction(tab, locator!, name === 'hover' ? 'hover' : 'click')
+            inProcess = await inputAction(tab, locator!, name === 'hover' ? 'hover' : 'click', foreground)
           }
           if (inProcess) return
           checkCancelled()
+          foreground?.check()
           if (name === 'click') await locator!.click({ timeout: 1000, noWaitAfter: true })
           else if (name === 'dblclick') await locator!.dblclick({ timeout: 1000, noWaitAfter: true })
           else await locator!.hover({ timeout: 200 })
@@ -653,33 +857,20 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
         if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) value = el.value
         else if (el instanceof HTMLElement && el.isContentEditable) value = el.innerText
         else throw new Error('目标不是 input、textarea 或 contenteditable 编辑区')
+        if (typeof range.expected === 'string') return { matchedExpected: value === range.expected, length: value.length }
         const end = Math.min(range.offset + range.limit, value.length)
         return {
           value: value.slice(range.offset, end),
           length: value.length,
           ...(end < value.length ? { nextOffset: end } : {})
         }
-      }, { offset, limit }, { timeout: 1000 })
+      }, { offset, limit, expected: typeof args.expected === 'string' ? args.expected : undefined }, { timeout: 1000 })
       checkCancelled()
       return result
     }
     case 'type': {
       const value = String(args.text ?? '')
       const clear = args.clear !== false
-      if (await humanScrolling(page)) {
-        if (args.submit) throw new Error('用户正在滚动；输入后按 Enter 需要焦点协调。请将填写和提交分开')
-        checkCancelled()
-        return locator!.evaluate((el, opts) => {
-          if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) throw new Error('人工滚动期间仅支持标准 input/textarea 的 DOM 输入，请协调后操作此编辑器')
-          if (el.disabled || el.readOnly) throw new Error('输入框不可编辑')
-          const next = opts.clear ? opts.value : el.value + opts.value
-          const proto = el instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype
-          Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, next)
-          el.dispatchEvent(new Event('input', { bubbles: true }))
-          el.dispatchEvent(new Event('change', { bubbles: true }))
-          return { filled: el.value === next, length: next.length, mode: 'dom', note: '人工正在滚动，已保留焦点和页面位置' }
-        }, { value, clear }, { timeout: 200 })
-      }
       // Wait without focusing, then fill once; a cancelled fill is never retried.
       const deadline = Date.now() + 5000
       for (;;) {
@@ -693,6 +884,22 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
         await interruptibleSleep(100)
         if (isRefTarget(target)) await locatorForTarget(page, target, scope)
       }
+      if ((foreground && !foreground.canDispatch()) || await humanScrolling(page)) {
+        if (args.submit) throw new Error('输入后按 Enter 需要当前显示的网页。请等待用户完成操作，或将填写和提交分开')
+        checkCancelled()
+        return locator!.evaluate((el, opts) => {
+          if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) throw new Error('后台输入支持标准 input/textarea。请在前台操作此编辑器')
+          if (el.disabled || el.readOnly) throw new Error('输入框不可编辑')
+          const next = opts.clear ? opts.value : el.value + opts.value
+          const proto = el instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype
+          Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, next)
+          el.dispatchEvent(new Event('input', { bubbles: true }))
+          el.dispatchEvent(new Event('change', { bubbles: true }))
+          if (el.value !== next) throw new Error('输入后字段值与请求不一致，请先核对字段当前状态。')
+          return { filled: true, readBackVerified: true, length: next.length, mode: 'dom', note: '已保留用户焦点和页面位置' }
+        }, { value, clear }, { timeout: 200 })
+      }
+      foreground?.check()
       let next = value
       if (isRefTarget(target)) await locatorForTarget(page, target, scope)
       const previous = clear ? null : await locator!.evaluate((el) => {
@@ -706,7 +913,7 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
       let typeMode = 'playwright'
       if (clear && typeInputPath !== 'cdp') {
         const typed = await withAiInput(page, { kind: 'process-type', text: next },
-          () => inputTypeInProcess(tab, locator!, next, clear), locator!)
+          () => inputTypeInProcess(tab, locator!, next, clear, foreground), locator!)
         if (isCancelled()) {
           return performedButCancelled('输入动作', { filled: typed?.value === next, target, submitted: false })
         }
@@ -721,6 +928,7 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
       }
       if (typeMode !== 'process-input') {
         await withAiInput(page, { kind: 'type', text: previous?.rich ? value : next }, async () => {
+          foreground?.check()
           if (!previous?.rich) return locator!.fill(next, { timeout: 1000 })
           if (!value) return
           await locator!.evaluate((el) => {
@@ -735,6 +943,7 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
             selection.addRange(range)
           }, undefined, { timeout: 1000 })
           checkCancelled()
+          foreground?.check()
           await page.keyboard.insertText(value)
         }, locator!)
         const actual = await locator!.evaluate((el) => {
@@ -742,25 +951,21 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
           if (el instanceof HTMLElement && el.isContentEditable) return el.innerText
           return null
         }, undefined, { timeout: 1000 })
-        if (actual !== null && actual !== next) {
-          throw new Error(`输入后字段值与请求不一致（预期长度 ${next.length}，实际长度 ${actual.length}），未执行提交。请先核对字段当前状态。`)
+        if (actual !== next) {
+          throw new Error(`输入后字段值与请求不一致（预期长度 ${next.length}，实际长度 ${actual?.length ?? '不可读取'}），未执行提交。请先核对字段当前状态。`)
         }
       }
       // 文本已经进了输入框：取消只阻止后续的 Enter，不能说"没填"
       const cancelledAfterFill = isCancelled()
       if (!cancelledAfterFill && args.submit) {
-        if (typeMode === 'process-input') {
-          const wc = tab.view.webContents
-          await withAiInput(page, { kind: 'key', key: 'Enter' }, async () => {
-            wc.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' })
-            wc.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' })
-          }, locator!)
-        } else {
-          await withAiInput(page, { kind: 'key', key: 'Enter' }, () => locator!.press('Enter', { timeout: 1000, noWaitAfter: true }), locator!)
-        }
+        await withAiInput(page, { kind: 'key', key: 'Enter' }, () => {
+          foreground?.check()
+          return locator!.press('Enter', { timeout: 1000, noWaitAfter: true })
+        }, locator!)
       }
       const payload = {
         filled: true,
+        readBackVerified: true,
         target,
         length: next.length,
         submitted: args.submit === true && !cancelledAfterFill,
@@ -769,18 +974,76 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
       return cancelledAfterFill ? performedButCancelled('文本已填入输入框', payload) : payload
     }
     case 'drag': {
+      foreground?.check()
       if (await humanScrolling(page)) throw new Error('用户正在滚动；拖拽需要鼠标位置协调。请继续读取，不要反复重试')
       const from = await locatorForTarget(page, String(args.from), scope)
       const to = await locatorForTarget(page, String(args.to), scope)
       if (!(await waitReady(from, page, 'click'))) throw new Error('用户正在滚动；拖拽需要鼠标位置协调')
       checkCancelled()
-      const fromBox = await from.boundingBox({ timeout: 200 })
+      foreground?.check()
+      await from.scrollIntoViewIfNeeded({ timeout: 500 })
+      const start = await dragPoint(page, from, frameAuthorizer)
+      if (!start) throw new Error('拖拽起点被遮挡或不在视口，请重新观察')
+      const origin = await getViewport(page)
+      const checkDocument = async (): Promise<void> => {
+        const current = await getViewport(page)
+        checkCancelled()
+        foreground?.check()
+        if (current.document !== origin.document || current.url !== origin.url) throw new Error('拖拽期间页面已变化，请重新观察')
+      }
       const inputTarget = randomUUID()
       await from.evaluate((el, id) => el.setAttribute('data-duplex-ai-target', id), inputTarget, { timeout: 200 })
       try {
         await withAiInput(page, { kind: 'drag', target: inputTarget, gestureId: inputTarget,
-          x: fromBox ? fromBox.x + fromBox.width / 2 : undefined, y: fromBox ? fromBox.y + fromBox.height / 2 : undefined
-        }, () => from.dragTo(to, { timeout: 1000, noWaitAfter: true }))
+          x: start.x, y: start.y
+        }, async () => {
+          foreground?.check()
+          await page.mouse.move(start.x, start.y)
+          const currentStart = await dragPoint(page, from, frameAuthorizer)
+          if (!currentStart || currentStart.x !== start.x || currentStart.y !== start.y) throw new Error('拖拽起点已变化，请重新观察')
+          await checkDocument()
+          try {
+            await page.mouse.down()
+            checkCancelled()
+            foreground?.check()
+            const nudge = start.x + 8 < origin.viewportWidth ? 8 : -8
+            await page.mouse.move(start.x + nudge, start.y)
+            checkCancelled()
+            const deadline = Date.now() + 1000
+            for (;;) {
+              await checkDocument()
+              await to.scrollIntoViewIfNeeded({ timeout: 200 }).catch(error => {
+                if (error instanceof Error && /Timeout/.test(error.name)) return
+                throw error
+              })
+              checkCancelled()
+              const end = await dragPoint(page, to, frameAuthorizer).catch(error => {
+                if (error instanceof Error && /Timeout/.test(error.name)) return null
+                throw error
+              })
+              if (end) {
+                await checkDocument()
+                await page.mouse.move(end.x, end.y, { steps: 2 })
+                await checkDocument()
+                const currentEnd = await dragPoint(page, to, frameAuthorizer)
+                if (currentEnd?.x === end.x && currentEnd.y === end.y) {
+                  await checkDocument()
+                  await page.mouse.up()
+                  return
+                }
+              }
+              if (Date.now() >= deadline) throw new Error('拖拽目标被遮挡或已移动，请重新观察页面')
+              await interruptibleSleep(50)
+            }
+          } catch (error) {
+            // Playwright uses Escape to clear the browser drag before mouse-up,
+            // which otherwise sends a drop at the last pointer position.
+            await page.keyboard.press('Escape').catch(() => undefined)
+            await page.mouse.move(-1, -1).catch(() => undefined)
+            await page.mouse.up().catch(() => undefined)
+            throw error
+          }
+        })
       } finally {
         await from.evaluate((el, id) => {
           if (el.getAttribute('data-duplex-ai-target') === id) el.removeAttribute('data-duplex-ai-target')
@@ -815,8 +1078,19 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
       return isCancelled() ? performedButCancelled('文件已交给上传控件', uploadPayload) : uploadPayload
     }
     case 'press': {
+      foreground?.check()
       if (await humanScrolling(page)) throw new Error('用户正在滚动；按键需要焦点协调，请使用元素点击或标准输入')
-      await withAiInput(page, { kind: 'key', keys: chordEventKeys(String(args.key)) }, () => page.keyboard.press(String(args.key)))
+      const original = await focusedFramePath(page)
+      for (const { frame, url } of original.slice(1)) await authorizeFrame(frame, url, frameAuthorizer)
+      await withAiInput(page, { kind: 'key', keys: chordEventKeys(String(args.key)) }, async () => {
+        const current = await focusedFramePath(page)
+        checkCancelled()
+        foreground?.check()
+        if (current.length !== original.length || current.some(({ frame, url }, index) => frame !== original[index].frame || url !== original[index].url)) {
+          throw new Error('按键目标的焦点或页面已变化，请重新观察')
+        }
+        await page.keyboard.press(String(args.key))
+      })
       const pressPayload = { pressed: args.key }
       return isCancelled() ? performedButCancelled('按键', pressPayload) : pressPayload
     }
@@ -898,13 +1172,14 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
     }
     case 'screenshot': {
       const fullPage = args.fullPage === true
+      const foregroundRevision = foreground?.revision()
       const viewport = fullPage ? undefined : await getViewport(page).catch(() => undefined)
       const finish = async (png: Buffer) => {
         const result = { png: png.toString('base64') }
         if (!viewport || viewport.viewportWidth <= 0 || viewport.viewportHeight <= 0) return result
         const after = await getViewport(page).catch(() => undefined)
         checkCancelled()
-        if (JSON.stringify(after) !== JSON.stringify(viewport)) return result
+        if (foregroundRevision !== foreground?.revision() || JSON.stringify(after) !== JSON.stringify(viewport)) return result
         const imageWidth = png.readUInt32BE(16), imageHeight = png.readUInt32BE(20)
         const id = randomUUID()
         let captures = viewportCaptures.get(tab)
@@ -913,7 +1188,7 @@ export async function performPageAction(tab: Tab, name: string, args: Record<str
           const oldest = captures.keys().next().value
           if (oldest !== undefined) captures.delete(oldest)
         }
-        captures.set(scope.actorId, { id, viewport, imageWidth, imageHeight })
+        captures.set(scope.actorId, { id, viewport, foregroundRevision, imageWidth, imageHeight })
         return { ...result, captureId: id, imageWidth, imageHeight, viewportWidth: viewport.viewportWidth, viewportHeight: viewport.viewportHeight }
       }
       // 视口截图用进程内 capturePage：不需要 Playwright 会话，也就没有 CDP 附着。

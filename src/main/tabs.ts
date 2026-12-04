@@ -1,8 +1,9 @@
 import { BrowserWindow, WebContentsView, type Session } from 'electron'
-import type { ContentBounds, LoadErrorInfo, TabInfo } from '../shared/protocol'
+import type { ContentBounds, LoadErrorInfo, SettingsSection, TabInfo } from '../shared/protocol'
 import { matchesBinding } from '../shared/hotkeys'
-import { DEFAULT_SHORTCUTS, type ShortcutAction } from '../shared/shortcuts'
+import { BROWSER_MENU_KEYS, DEFAULT_SHORTCUTS, type ShortcutAction } from '../shared/shortcuts'
 import { isAllowedNavigationUrl } from '../shared/url'
+import { TabDevTools } from './tab-devtools'
 
 export interface ConsoleEntry {
   level: string
@@ -46,6 +47,7 @@ export interface Tab {
   incognito?: boolean
   /** 设计画布标签：由我们自己的本地页面提供，不允许导航离开。 */
   canvas?: boolean
+  settings?: { sections: SettingsSection[]; index: number; returnTab: number | null }
 }
 
 /** A tab URL remembered for the "recently closed" list. */
@@ -55,11 +57,13 @@ export interface ClosedTabEntry {
 }
 
 export class TabManager {
+  readonly devTools: TabDevTools
   private tabs = new Map<number, Tab>()
   private nextId = 1
   activeId: number | null = null
   private closedTabs: ClosedTabEntry[] = []
   private chromeOverlays = new Set<string>()
+  private splitPair: [number, number] | null = null
   private bounds: ContentBounds = { x: 0, y: 88, width: 1200, height: 760 }
   private watchdog: ReturnType<typeof setInterval> | null = null
   /** 设计画布：preload 与页面路径由主进程注入（避免构造函数加参数）。 */
@@ -84,6 +88,7 @@ export class TabManager {
     /** 隐身标签的独立内存分区交给主进程挂权限策略（规则不落盘）。 */
     private onEphemeralSession?: (ses: Session) => void
   ) {
+    this.devTools = new TabDevTools(win, () => this.activateView(), () => this.onShortcut('menu:devtools-failed'))
     // Chromium can leave a WebContentsView "hidden" (suspended rendering,
     // rAF stopped) after the window was minimized/occluded. Nudge the active
     // view back alive on window-state events, plus a periodic watchdog.
@@ -116,10 +121,7 @@ export class TabManager {
           // find) is open the view stays hidden, but it must become visible
           // again once the overlay closes — never leave it stuck hidden.
           try {
-            active.view.setVisible(
-              this.chromeOverlays.size === 0 && this.activeId === active.id && !this.isBlank(active)
-            )
-            active.view.setBounds(this.bounds)
+            this.activateView()
           } catch {
             /* view already torn down */
           }
@@ -130,7 +132,7 @@ export class TabManager {
     }
   }
 
-  createTab(url?: string, options: { background?: boolean; incognito?: boolean } = {}): Tab {
+  createTab(url?: string, options: { background?: boolean; incognito?: boolean; settings?: Tab['settings'] } = {}): Tab {
     const incognito = options.incognito === true
     const view = new WebContentsView({
       webPreferences: {
@@ -153,6 +155,7 @@ export class TabManager {
       view,
       logs: [],
       audioPlaying: false,
+      ...(options.settings ? { settings: options.settings } : {}),
       ...(incognito ? { incognito: true } : {})
     }
     this.tabs.set(tab.id, tab)
@@ -185,6 +188,32 @@ export class TabManager {
     void view.webContents.loadURL(target)
     this.emit()
     return tab
+  }
+
+  openSettings(section?: SettingsSection): Tab {
+    const existing = [...this.tabs.values()].find(tab => tab.settings)
+    if (existing?.settings) {
+      if (this.activeId !== existing.id) existing.settings.returnTab = this.activeId
+      if (section) this.selectSettingsSection(existing, section)
+      this.setActive(existing.id)
+      return existing
+    }
+    return this.createTab(undefined, { settings: { sections: [section ?? 'browser'], index: 0, returnTab: this.activeId } })
+  }
+
+  selectSettingsSection(tab: Tab, section: SettingsSection): void {
+    const state = tab.settings
+    if (!state || state.sections[state.index] === section) return
+    state.sections.splice(state.index + 1, state.sections.length, section)
+    state.index++
+    this.emit()
+  }
+
+  stepSettings(tab: Tab, direction: -1 | 1): void {
+    const state = tab.settings
+    if (!state || !state.sections[state.index + direction]) return
+    state.index += direction
+    this.emit()
   }
 
   /** 注入设计画布的 preload 与页面（构建产物路径由主进程决定）。 */
@@ -294,22 +323,42 @@ export class TabManager {
         if (target != null) this.setActive(target)
         return
       }
-      const action = this.matchShortcutAction({
+      const keys = {
         key: input.key,
         ctrlKey: input.control,
         altKey: input.alt,
         shiftKey: input.shift,
         metaKey: input.meta
-      })
-      if (!action) return
+      }
+      const action = this.matchShortcutAction(keys)
+      if (!action) {
+        if (this.dispatchMenuShortcut(keys)) event.preventDefault()
+        return
+      }
       event.preventDefault()
       const active = this.activeId != null ? (this.tabs.get(this.activeId) ?? null) : null
       this.dispatchShortcut(action, active)
     })
   }
 
+  private dispatchMenuShortcut(keys: Parameters<typeof matchesBinding>[1]): boolean {
+    for (const [action, binding] of Object.entries(BROWSER_MENU_KEYS)) {
+      if (!matchesBinding(binding, keys, process.platform)) continue
+      this.onShortcut(`menu:${action}`)
+      return true
+    }
+    return false
+  }
+
   /** Execute a shortcut action; page-scoped ones target the given tab
    *  (the active tab when the keypress came from the app UI). */
+  zoom(action: 'zoomIn' | 'zoomOut' | 'zoomReset', tab = this.getActive()): void {
+    const wc = tab?.view.webContents
+    if (!wc || wc.isDestroyed()) return
+    const next = action === 'zoomReset' ? 0 : wc.getZoomLevel() + (action === 'zoomIn' ? 0.5 : -0.5)
+    wc.setZoomLevel(Math.max(-5, Math.min(5, next)))
+  }
+
   private dispatchShortcut(action: ShortcutAction, tab: Tab | null): void {
     const wc = tab?.view.webContents
     switch (action) {
@@ -329,21 +378,19 @@ export class TabManager {
         this.reopenClosed()
         break
       case 'zoomIn':
-        if (wc) wc.setZoomLevel(Math.min(5, wc.getZoomLevel() + 0.5))
-        break
       case 'zoomOut':
-        if (wc) wc.setZoomLevel(Math.max(-5, wc.getZoomLevel() - 0.5))
-        break
       case 'zoomReset':
-        wc?.setZoomLevel(0)
+        this.zoom(action, tab)
         break
       case 'back': {
+        if (tab?.settings) { this.stepSettings(tab, -1); break }
         if (!wc) break
         const nav = wc.navigationHistory
         if (nav.canGoBack()) nav.goBack()
         break
       }
       case 'forward': {
+        if (tab?.settings) { this.stepSettings(tab, 1); break }
         if (!wc) break
         const nav = wc.navigationHistory
         if (nav.canGoForward()) nav.goForward()
@@ -358,6 +405,9 @@ export class TabManager {
 
   private wireEvents(tab: Tab): void {
     const wc = tab.view.webContents
+    wc.on('focus', () => {
+      if (this.visibleSplit()?.includes(tab.id) && this.chromeOverlays.size === 0) this.setActive(tab.id)
+    })
     wc.on('before-input-event', (event, input) => {
       if (input.type !== 'keyDown') return
       // Ctrl+1..8 switch to the Nth tab, Ctrl+9 to the last one (fixed/reserved)
@@ -368,19 +418,23 @@ export class TabManager {
         if (target != null) this.setActive(target)
         return
       }
-      const action = this.matchShortcutAction({
+      const keys = {
         key: input.key,
         ctrlKey: input.control,
         altKey: input.alt,
         shiftKey: input.shift,
         metaKey: input.meta
-      })
-      if (!action) return
+      }
+      const action = this.matchShortcutAction(keys)
+      if (!action) {
+        if (this.dispatchMenuShortcut(keys)) event.preventDefault()
+        return
+      }
       event.preventDefault()
       this.dispatchShortcut(action, tab)
     })
     const changed = (): void => {
-      if (tab.id === this.activeId) this.activateView()
+      if (tab.id === this.activeId || this.splitPair?.includes(tab.id)) this.activateView()
       this.emit()
     }
     wc.on('did-start-loading', changed)
@@ -433,9 +487,10 @@ export class TabManager {
     wc.on('context-menu', (_event, params) => {
       if (!this.onPageContextMenu) return
       try {
+        const bounds = tab.view.getBounds()
         this.onPageContextMenu(tab, {
-          x: params.x + this.bounds.x,
-          y: params.y + this.bounds.y,
+          x: params.x + bounds.x,
+          y: params.y + bounds.y,
           px: params.x,
           py: params.y,
           linkURL: params.linkURL,
@@ -496,28 +551,79 @@ export class TabManager {
     })
   }
 
+  canSplit(tab = this.getActive()): tab is Tab {
+    return Boolean(tab && !tab.canvas && !tab.settings && !tab.view.webContents.isDestroyed() &&
+      /^https?:\/\//i.test(tab.view.webContents.getURL()))
+  }
+
+  splitCandidates(): TabInfo[] {
+    const active = this.getActive()
+    if (!this.canSplit(active)) return []
+    return this.list().filter(info => info.id !== active.id &&
+      info.incognito === Boolean(active.incognito) && this.canSplit(this.getTab(info.id)))
+  }
+
+  hasActiveSplit(): boolean {
+    return this.activeId != null && this.splitPair?.includes(this.activeId) === true
+  }
+
+  canStartSplit(): boolean {
+    return this.bounds.width >= 480 && this.canSplit()
+  }
+
+  startSplit(rightId?: number): boolean {
+    const left = this.getActive()
+    if (!this.canStartSplit() || !this.canSplit(left)) return false
+    const right = rightId == null
+      ? this.createTab(left.view.webContents.getURL(), { background: true, incognito: left.incognito })
+      : this.getTab(rightId)
+    if (!right || right.id === left.id || Boolean(left.incognito) !== Boolean(right.incognito) ||
+        (rightId != null && !this.canSplit(right))) return false
+    this.splitPair = [left.id, right.id]
+    this.activateView()
+    this.emit()
+    return true
+  }
+
+  stopSplit(): void {
+    if (!this.hasActiveSplit()) return
+    this.splitPair = null
+    this.activateView()
+    this.emit()
+  }
+
+  private visibleSplit(): [number, number] | null {
+    return this.bounds.width >= 480 && this.hasActiveSplit() && this.splitPair?.every(id =>
+      this.canSplit(this.getTab(id))) ? this.splitPair : null
+  }
+
   private activateView(): void {
-    const active = this.activeId != null ? this.tabs.get(this.activeId) : null
+    const split = this.visibleSplit()
+    const leftWidth = Math.floor((this.bounds.width - 1) / 2)
+    let dockVisible = false
     for (const t of this.tabs.values()) {
       try {
         if (t.view.webContents.isDestroyed()) continue
-        const isActive = t.id === this.activeId
+        const side = split?.indexOf(t.id) ?? -1
+        const bounds = side === 0 ? { ...this.bounds, width: leftWidth }
+          : side === 1 ? {
+              ...this.bounds, x: this.bounds.x + leftWidth + 1, width: this.bounds.width - leftWidth - 1
+            } : this.bounds
         // Blank tabs stay hidden so the renderer start page shows through.
-        t.view.setVisible(isActive && this.chromeOverlays.size === 0 && !this.isBlank(t))
+        const visible = (side >= 0 || t.id === this.activeId) && this.chromeOverlays.size === 0 && !this.isBlank(t)
+        const docked = visible && this.devTools.isFor(t.view.webContents)
+        t.view.setBounds(docked ? this.devTools.layout(t.view.webContents, bounds) : bounds)
+        t.view.setVisible(visible)
+        dockVisible ||= docked
       } catch {
         /* view already torn down */
       }
     }
-    if (active) {
-      try {
-        if (!active.view.webContents.isDestroyed()) active.view.setBounds(this.bounds)
-      } catch {
-        /* ignore */
-      }
-    }
+    if (!dockVisible) this.devTools.hide()
   }
 
   private isBlank(tab: Tab): boolean {
+    if (tab.settings) return true
     try {
       const url = tab.view.webContents.getURL()
       return !url || url === 'about:blank'
@@ -541,6 +647,7 @@ export class TabManager {
   closeTab(id: number): boolean {
     const tab = this.tabs.get(id)
     if (!tab) return false
+    this.devTools.close(tab.view.webContents)
     const closedUrl = tab.view.webContents.getURL()
     // incognito tabs leave no "recently closed" memory
     if (!tab.incognito && /^https?:\/\//i.test(closedUrl)) {
@@ -551,6 +658,8 @@ export class TabManager {
     // active tab is its right neighbor (falling back to the left one)
     const ids = Array.from(this.tabs.keys())
     const index = ids.indexOf(id)
+    const remainingSide = this.splitPair?.includes(id) ? this.splitPair.find(side => side !== id) : undefined
+    if (remainingSide != null) this.splitPair = null
     this.tabs.delete(id)
     try {
       this.win.contentView.removeChildView(tab.view)
@@ -562,7 +671,9 @@ export class TabManager {
       const right = index >= 0 ? ids[index + 1] : undefined
       const left = index > 0 ? ids[index - 1] : undefined
       let next: number | null = null
-      if (right != null && this.tabs.has(right)) next = right
+      if (remainingSide != null && this.tabs.has(remainingSide)) next = remainingSide
+      else if (tab.settings?.returnTab != null && this.tabs.has(tab.settings.returnTab)) next = tab.settings.returnTab
+      else if (right != null && this.tabs.has(right)) next = right
       else if (left != null && this.tabs.has(left)) next = left
       else {
         const rest = Array.from(this.tabs.keys())
@@ -635,6 +746,7 @@ export class TabManager {
   duplicateTab(id: number): boolean {
     const tab = this.tabs.get(id)
     if (!tab) return false
+    if (tab.settings) { this.setActive(id); return true }
     try {
       this.createTab(tab.view.webContents.getURL(), { incognito: tab.incognito === true })
       return true
@@ -667,6 +779,7 @@ export class TabManager {
 
   requireTab(id?: number | null): Tab {
     const tab = this.getTab(id)
+    if (tab?.settings) throw new Error('Duplex 设置标签由用户操作。')
     if (!tab) {
       throw new Error(
         id == null
@@ -679,13 +792,7 @@ export class TabManager {
 
   updateBounds(bounds: ContentBounds): void {
     this.bounds = bounds
-    for (const tab of this.tabs.values()) {
-      try {
-        if (!tab.view.webContents.isDestroyed()) tab.view.setBounds(bounds)
-      } catch {
-        /* view is going away */
-      }
-    }
+    this.activateView()
   }
 
   list(): TabInfo[] {
@@ -696,16 +803,17 @@ export class TabManager {
         if (wc.isDestroyed()) continue
         out.push({
           id: t.id,
-          url: wc.getURL(),
-          title: wc.getTitle(),
-          loading: wc.isLoading(),
+          url: t.settings ? `duplex://settings/${t.settings.sections[t.settings.index]}` : wc.getURL(),
+          title: t.settings ? 'Duplex Settings' : wc.getTitle(),
+          loading: !t.settings && wc.isLoading(),
           active: t.id === this.activeId,
-          canGoBack: wc.navigationHistory.canGoBack(),
-          canGoForward: wc.navigationHistory.canGoForward(),
+          canGoBack: t.settings ? t.settings.index > 0 : wc.navigationHistory.canGoBack(),
+          canGoForward: t.settings ? t.settings.index < t.settings.sections.length - 1 : wc.navigationHistory.canGoForward(),
           favicon: t.favicon,
           audioMuted: wc.isAudioMuted(),
           audioPlaying: t.audioPlaying === true,
-          incognito: t.incognito === true
+          incognito: t.incognito === true,
+          ...(t.settings ? { settingsSection: t.settings.sections[t.settings.index] } : {})
         })
       } catch {
         /* skip tabs that are going away */

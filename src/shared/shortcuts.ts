@@ -77,6 +77,13 @@ export const DEFAULT_SHORTCUTS: Record<ShortcutAction, string> = {
   forward: 'Alt+ArrowRight'
 }
 
+export const BROWSER_MENU_KEYS = {
+  bookmarks: 'Ctrl+Shift+O',
+  history: 'Ctrl+H',
+  downloads: 'Ctrl+J',
+  fullscreen: 'F11'
+} as const
+
 const ACTION_IDS = new Set<string>(SHORTCUT_DEFS.map((d) => d.id))
 
 export function isShortcutAction(value: string): value is ShortcutAction {

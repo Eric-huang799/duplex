@@ -30,10 +30,10 @@ export class CollaborationCoordinator {
   }
   private changed(): void { this.onChanged?.(this.snapshot()) }
 
-  resolveTab(caller: string, explicit: number | undefined, active: number | null): number {
+  resolveTab(caller: string, explicit: number | undefined, active: number | null, bind = true): number {
     const tabId = explicit ?? this.bindings.get(caller) ?? active
     if (tabId == null) throw new Error('没有任务标签，请先打开页面')
-    this.bindings.set(caller, tabId)
+    if (bind) this.bindings.set(caller, tabId)
     return tabId
   }
   bind(caller: string, tabId: number): void { this.bindings.set(caller, tabId) }

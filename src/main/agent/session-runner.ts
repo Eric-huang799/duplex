@@ -13,7 +13,7 @@
  *  3. **事件带 sessionId**：渲染层能把事件归到对应会话，而不是混进当前对话。
  */
 import { createHash } from 'node:crypto'
-import { AgentRuntime } from './runtime'
+import { AgentRuntime, type AgentDeps } from './runtime'
 import type { AgentSession } from './store'
 import { loadAgentSessions, saveAgentSessions, trimSessionsForSave } from './store'
 import type { ChatStreamOptions, ChatStreamResult } from './llm/types'
@@ -32,14 +32,18 @@ export interface SessionRunnerOptions {
   /** 后台会话使用的标签：默认取当前活动标签。 */
   getActiveTabId?: () => number | null
   getTaskTabId?: (callerId: string) => number | undefined
+  getTabUrl?: (tabId: number) => string | undefined
+  getTabRecordIdentity?: AgentDeps['getTabRecordIdentity']
+  submissionGuards?: AgentDeps['submissionGuards']
   /** 每次运行开始/结束时回调，用于把会话绑定到标签（协作锁按 caller 记账）。 */
   onStart?: (callerId: string, tabId?: number, fromHandoff?: boolean) => void
   onEnd?: (callerId: string) => void
   cancelTools?: (callerId: string) => void
   onTasksChanged?: () => void
+  onSessionSaved?: (session: AgentSession) => void
   chatFn?: SessionChatFn
   load?: () => AgentSession[]
-  save?: (sessions: AgentSession[]) => void
+  save?: AgentDeps['save']
   /** 功能插件禁用后过滤 tools schema。 */
   isToolAvailable?: (name: string) => boolean
 }
@@ -109,6 +113,10 @@ export class BackgroundSessionRunner {
     return this.running.get(sessionId)?.runtime.isRunning ?? false
   }
 
+  ownsSession(sessionId: string): boolean {
+    return this.running.has(sessionId)
+  }
+
   listTasks(): AgentTask[] {
     return [...this.running.values()].flatMap(({ sessionId, runtime }) =>
       runtime.listTasks().map(task => ({ ...task, backgroundSessionId: sessionId }))
@@ -117,6 +125,10 @@ export class BackgroundSessionRunner {
 
   setTaskPaused(sessionId: string, taskId: string, paused: boolean): boolean {
     return this.running.get(sessionId)?.runtime.setTaskPaused(taskId, paused) ?? false
+  }
+
+  async setTaskPausedFromUi(sessionId: string, taskId: string, paused: boolean): Promise<boolean> {
+    return this.running.get(sessionId)?.runtime.setTaskPausedFromUi(taskId, paused) ?? false
   }
 
   private finishIfIdle(id: string, runtime: AgentRuntime): void {
@@ -154,6 +166,9 @@ export class BackgroundSessionRunner {
       {
         getActiveTabId: this.options.getActiveTabId,
         getTaskTabId: () => this.options.getTaskTabId?.(sessionCallerId(id)),
+        getTabUrl: this.options.getTabUrl,
+        getTabRecordIdentity: this.options.getTabRecordIdentity,
+        submissionGuards: this.options.submissionGuards,
         isToolAvailable: this.options.isToolAvailable,
         // 把这次运行绑定到标签：协作锁按 caller 记账，后台会话也要有自己的绑定
         onRunStart: (tabId, opts) => this.options.onStart?.(sessionCallerId(id), tabId, opts?.fromHandoff),
@@ -169,8 +184,8 @@ export class BackgroundSessionRunner {
         // 保存时合并：只替换自己的那一条
         save: (sessions: AgentSession[]) => {
           const mine = sessions.find((candidate) => candidate.id === id)
-          if (!mine) return
-          save(mergeSession(load(), mine))
+          if (!mine || save(mergeSession(load(), mine)) === false) return false
+          this.options.onSessionSaved?.(mine)
         }
       }
     )
@@ -204,5 +219,13 @@ export class BackgroundSessionRunner {
         /* 单个失败不影响其它 */
       }
     }
+  }
+
+  continueAfterEmergency(): void {
+    for (const entry of this.running.values()) entry.runtime.continueAfterEmergency()
+  }
+
+  discussEmergencyChange(sessionId: string, taskId: string, text: string) {
+    return this.running.get(sessionId)?.runtime.discussEmergencyChange(taskId, text)
   }
 }

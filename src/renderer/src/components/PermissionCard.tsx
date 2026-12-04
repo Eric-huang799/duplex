@@ -12,8 +12,9 @@ export interface PermissionRequest {
   cwd: string
   skill: string
   tool?: string
-  kind?: 'write' | 'command' | 'script'
+  kind?: 'write' | 'command' | 'script' | 'browser'
   preview?: string
+  allowRoundRead?: boolean
   state: PermissionState
   /** Optional absolute deadline (epoch ms) supplied by the main process. */
   expiresAt?: number
@@ -40,12 +41,14 @@ export function ShieldIcon({ className }: { className?: string }): React.JSX.Ele
 }
 
 function kindLabel(t: TFn, kind: NonNullable<PermissionRequest['kind']>): string {
+  if (kind === 'browser') return t('permission.kindBrowser')
   if (kind === 'write') return t('permission.kindWrite')
   if (kind === 'script') return t('permission.kindScript')
   return t('permission.kindCommand')
 }
 
 function pendingTitle(t: TFn, tool: string | undefined, kind: PermissionRequest['kind']): string {
+  if (kind === 'browser') return t('permission.requestBrowser')
   if (kind === 'write') return t('permission.requestWrite')
   if (kind === 'script') return t('permission.requestScript')
   if (kind === 'command') return t('permission.requestCommand')
@@ -74,7 +77,7 @@ export function PermissionCard({
   onRespond
 }: {
   req: PermissionRequest
-  onRespond: (id: number, ok: boolean) => void
+  onRespond: (id: number, ok: boolean, roundRead?: boolean) => void
 }): React.JSX.Element {
   const { t } = useI18n()
   const ref = useRef<HTMLDivElement>(null)
@@ -167,12 +170,18 @@ export function PermissionCard({
         <button type="button" className="permission-btn" onClick={() => onRespond(req.id, false)}>
           {t('permission.deny')}
         </button>
+        {req.allowRoundRead && (
+          <button type="button" className="permission-btn permission-round-read"
+            title={t('permission.browserRoundReadScope')} onClick={() => onRespond(req.id, true, true)}>
+            {t('permission.browserRoundRead')}
+          </button>
+        )}
         <button
           type="button"
           className="permission-btn primary"
           onClick={() => onRespond(req.id, true)}
         >
-          {t('permission.allow')}
+          {t(req.allowRoundRead ? 'permission.browserAllowOnce' : 'permission.allow')}
         </button>
       </div>
     </div>

@@ -17,6 +17,8 @@ export interface ChatMessage {
   content: string | null
   tool_calls?: ToolCall[]
   tool_call_id?: string
+  /** Transient attachment for one request. Runtime history stays text-only. */
+  toolImage?: { data: string; mimeType: 'image/png' }
 }
 
 export interface LlmToolSchema {

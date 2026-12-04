@@ -787,7 +787,7 @@ function apply(cmd: OverlayCommand): void {
 function installHumanActivity(): void {
   let lastScrollReport = 0
   const isOverlay = (event: Event): boolean => event.composedPath().some(node => node === nodes?.host)
-  const report = (activity: 'scroll' | 'pointer' | 'key' | 'input'): void => {
+  const report = (activity: 'scroll' | 'pointer' | 'key' | 'input' | 'inputConflict'): void => {
     ipcRenderer.send('overlay:event', { kind: 'humanActivity', activity })
   }
   const scrolling = (event: Event): void => {
@@ -882,7 +882,9 @@ function installHumanActivity(): void {
     if (!isOverlay(event)) aiEvent(event)
   }, true)
   window.addEventListener('input', event => {
-    if (event.isTrusted && !isOverlay(event) && !aiEvent(event)) report('input')
+    if (!event.isTrusted || isOverlay(event) || aiEvent(event)) return
+    const target = event.composedPath()[0]
+    report(target instanceof Element && target.hasAttribute('data-duplex-ai-edit') ? 'inputConflict' : 'input')
   }, true)
 }
 

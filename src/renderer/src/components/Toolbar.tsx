@@ -8,7 +8,6 @@ import { useI18n } from '../i18n'
 import type { I18nKey } from '../../../shared/i18n'
 import type { FeatureInfo } from '../../../shared/features'
 
-type ThemeSetting = 'system' | 'light' | 'dark'
 type EngineMenuState = 'closed' | 'open' | 'closing'
 const ENGINE_MENU_CLOSE_MS = 110
 
@@ -25,9 +24,9 @@ interface Props {
   onAction: (action: string, url?: string, tabId?: number) => void
   onStopKeysChanged?: (keys: string[]) => void
   bookmarked?: boolean
-  onBookmark?: () => void
   onToggleAI?: () => void
   aiOpen?: boolean
+  aiWorking?: boolean
   annotationActive?: boolean
   onToggleAnnotation?: () => void
   onChromeOverlayChange?: (id: string, open: boolean) => void
@@ -52,7 +51,7 @@ function Icon({ name, filled = false }: { name: 'back' | 'forward' | 'reload' | 
   return <svg {...common}>{paths[name]}</svg>
 }
 
-export function Toolbar({ active, onAction, onStopKeysChanged, bookmarked = false, onBookmark, onToggleAI, aiOpen = false, annotationActive = false, onToggleAnnotation, onChromeOverlayChange, bookmarks = [], history = [], onOpenHistory }: Props): React.JSX.Element {
+export function Toolbar({ active, onAction, onStopKeysChanged, bookmarked = false, onToggleAI, aiOpen = false, aiWorking = false, annotationActive = false, onToggleAnnotation, onChromeOverlayChange, bookmarks = [], history = [], onOpenHistory }: Props): React.JSX.Element {
   const { t, lang } = useI18n()
   const [input, setInput] = useState('')
   const [editing, setEditing] = useState(false)
@@ -64,7 +63,6 @@ export function Toolbar({ active, onAction, onStopKeysChanged, bookmarked = fals
   currentTabRef.current = active?.id
   /** Text the user actually typed (arrow-key sync + stage-1 Esc restore, Chrome-style). */
   const typedRef = useRef('')
-  const [theme, setTheme] = useState<ThemeSetting>('system')
   const [engine, setEngine] = useState('baidu')
   const [engines, setEngines] = useState<Array<{ key: string; name: string }>>([])
   const [engineMenu, setEngineMenu] = useState<EngineMenuState>('closed')
@@ -220,11 +218,6 @@ export function Toolbar({ active, onAction, onStopKeysChanged, bookmarked = fals
     void window.cobrowse.searchEngineSet(k)
     closeEngineMenu()
   }
-
-  useEffect(() => {
-    void window.cobrowse.getTheme().then((t) => setTheme(t.theme))
-    return window.cobrowse.onThemeChanged((t) => setTheme(t))
-  }, [])
 
   useEffect(() => {
     void window.cobrowse.searchEngineGet().then((s) => {
@@ -485,14 +478,22 @@ export function Toolbar({ active, onAction, onStopKeysChanged, bookmarked = fals
       <div className="urlbar-wrap">
         <input
           className="urlbar"
-          value={input}
+          value={!editing && active?.settingsSection ? active.url : input}
           spellCheck={false}
           placeholder={t('toolbar.addressPlaceholder')}
           aria-autocomplete="list"
           aria-controls="omnibox-list"
           aria-expanded={editing && sugs.length > 0}
           aria-activedescendant={hl >= 0 ? `omnibox-opt-${hl}` : undefined}
-          onFocus={(e) => { typedRef.current = input; editTabRef.current = active?.id; setEditing(true); refreshSugs(input); e.currentTarget.select() }}
+          onFocus={(e) => {
+            const visibleValue = e.currentTarget.value
+            typedRef.current = visibleValue
+            editTabRef.current = active?.id
+            setInput(visibleValue)
+            setEditing(true)
+            refreshSugs(visibleValue)
+            e.currentTarget.select()
+          }}
           onBlur={() => { setEditing(false); closeSugs() }}
           onChange={(e) => { typedRef.current = e.target.value; setInput(e.target.value); refreshSugs(e.target.value) }}
           onKeyDown={(e) => {
@@ -586,7 +587,18 @@ export function Toolbar({ active, onAction, onStopKeysChanged, bookmarked = fals
           </div>
         )}
       </div>
-      <button className={`tb-btn bookmark-button ${bookmarked ? 'is-bookmarked' : ''}`} disabled={noPage} title={bookmarked ? t('toolbar.bookmarkRemove') : t('toolbar.bookmarkAdd')} onClick={onBookmark}><Icon name="star" filled={bookmarked} /></button>
+      <button
+        type="button"
+        className={`tb-btn bookmark-button favorites-trigger ${bookmarked ? 'is-bookmarked' : ''}`}
+        title={t('favorites.title')}
+        aria-label={t('favorites.title')}
+        aria-haspopup="dialog"
+        onClick={(event) => {
+          setHistOpen(false)
+          const { right, bottom } = event.currentTarget.getBoundingClientRect()
+          window.cobrowse.showFavorites({ right, bottom })
+        }}
+      ><Icon name="star" filled={bookmarked} /></button>
       <div className="hist-wrap">
         <button
           className="tb-btn hist-trigger"
@@ -642,9 +654,10 @@ export function Toolbar({ active, onAction, onStopKeysChanged, bookmarked = fals
         <button
           className="tb-btn tools-trigger"
           title={t('toolbar.tools')}
+          aria-haspopup="dialog"
           onClick={(e) => {
-            const rect = e.currentTarget.getBoundingClientRect()
-            window.cobrowse.showToolsMenu(rect.left, rect.bottom + 4, { annotationActive, theme })
+            const { right, bottom } = e.currentTarget.getBoundingClientRect()
+            window.cobrowse.showToolsMenu({ right, bottom })
           }}
         ><Icon name="more" /></button>
       </div>
@@ -695,7 +708,8 @@ export function Toolbar({ active, onAction, onStopKeysChanged, bookmarked = fals
       )}
       <div className="ai-wrap">
         {active?.loading && <span className="load-dot" title={t('toolbar.loading')} />}
-        <button className={`tb-btn ai-toggle ${aiOpen ? 'selected' : ''}`} title={aiOpen ? t('toolbar.aiClose') : t('toolbar.aiOpen')} onClick={onToggleAI}>AI</button>
+        <button className={`tb-btn ai-toggle ${aiOpen ? 'selected' : ''} ${aiWorking ? 'working' : ''}`}
+          title={t(aiWorking ? 'app.aiProcessing' : aiOpen ? 'toolbar.aiClose' : 'toolbar.aiOpen')} onClick={onToggleAI}>AI</button>
       </div>
 
       {stopKeysOpen && (

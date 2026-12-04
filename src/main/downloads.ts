@@ -1,4 +1,4 @@
-import { app, shell, type DownloadItem, type Session } from 'electron'
+import { app, shell, type DownloadItem, type Session, type WebContents } from 'electron'
 import path from 'node:path'
 import fs from 'node:fs'
 import { mt } from './i18n'
@@ -27,15 +27,15 @@ export class DownloadManager {
      * appears; when false, auto-save into the downloads directory (unique name).
      * Defaults to asking, matching the settings default.
      */
-    private getConfirmBeforeDownload: () => boolean = () => true,
+    private getConfirmBeforeDownload: (contents: WebContents) => boolean = () => true,
     /** 跨重启续传的登记表（可选：没有它也能用会话内原生续传）。 */
     private partials?: PartialDownloadStore
   ) {
     this.rows = store.snapshot().downloads
-    this.session.on('will-download', (_event, item) => this.begin(item))
+    this.session.on('will-download', (_event, item, contents) => this.begin(item, contents))
   }
 
-  private begin(item: DownloadItem): void {
+  private begin(item: DownloadItem, contents: WebContents): void {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     const filename = item.getFilename()
     const directory = app.getPath('downloads')
@@ -46,7 +46,7 @@ export class DownloadManager {
 
     let confirm = true
     try {
-      confirm = this.getConfirmBeforeDownload()
+      confirm = this.getConfirmBeforeDownload(contents)
     } catch {
       confirm = true
     }

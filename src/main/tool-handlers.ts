@@ -6,9 +6,11 @@ import { parseSnapshotEnvelope, refRegistry } from './ref-registry'
 import { markAiActive, overlaySend, takeoverHint } from './overlay'
 import { currentLang } from './i18n'
 import { operationSignal } from './interrupt'
+import type { ForegroundPageInput } from './foreground-input'
 import { performPageAction, snapshotFrame, type FrameAuthorizer } from './playwright-browser'
 import { hasExplicitScheme, isAllowedNavigationUrl, resolveAddress } from '../shared/url'
 import { DEFAULT_ENGINE, SEARCH_ENGINES, searchUrl } from '../shared/search'
+import { DEFAULT_HTML_CHARS } from '../shared/tools'
 
 export type ToolContent =
   | { type: 'text'; text: string }
@@ -21,6 +23,11 @@ export interface ToolResult {
 
 export interface ToolExecutionOptions {
   strictTab?: boolean
+  verifyRecord?: () => Promise<void>
+  forwardScreenshotPixels?: boolean
+  openInBackground?: boolean
+  authorizeElevatedFrame?: FrameAuthorizer
+  foreground?: ForegroundPageInput
 }
 
 export type ToolExecutor = (
@@ -49,9 +56,13 @@ export function createToolExecutor(
   tabs: TabManager,
   opts?: { getSearchEngine?: () => string | undefined; isHumanBusy?: () => boolean; authorizeFrame?: FrameAuthorizer }
 ): ToolExecutor {
-  return async (name, args) => {
+  return async (name, args, _signal, options) => {
     try {
-      return await dispatch(tabs, name, args ?? {}, opts?.getSearchEngine, opts?.isHumanBusy, opts?.authorizeFrame)
+      const isHumanBusy = options?.openInBackground ? () => true : opts?.isHumanBusy
+      const authorizeFrame = options?.verifyRecord ? async () => {
+        throw new Error('人工交回后尚未核验嵌入页面的业务记录。请用户处理此操作。')
+      } : options?.authorizeElevatedFrame ?? opts?.authorizeFrame
+      return await dispatch(tabs, name, args ?? {}, opts?.getSearchEngine, isHumanBusy, authorizeFrame, options?.foreground)
     } catch (e) {
       return errorText(`Error in ${name}: ${(e as Error)?.message ?? String(e)}`)
     }
@@ -64,7 +75,8 @@ async function dispatch(
   args: Record<string, unknown>,
   getEngine?: () => string | undefined,
   isHumanBusy?: () => boolean,
-  authorizeFrame?: FrameAuthorizer
+  authorizeFrame?: FrameAuthorizer,
+  foreground?: ForegroundPageInput
 ): Promise<ToolResult> {
   if (PAGE_TOOLS.has(name)) {
     const tab = tabs.requireTab(args.tabId as number | undefined)
@@ -72,7 +84,7 @@ async function dispatch(
     if (!['wait', 'screenshot', 'evaluate', 'read_value'].includes(name)) {
       overlaySend(tab, { kind: 'status', text: `AI 正在执行 ${name}`, hint: takeoverHint(), tone: 'busy', ttl: 2400 })
     }
-    const result = await performPageAction(tab, name, args, authorizeFrame)
+    const result = await performPageAction(tab, name, args, authorizeFrame, foreground)
     if (name === 'screenshot') {
       const { png, ...metadata } = result as { png: string; captureId?: string }
       const content: ToolContent[] = [{ type: 'image', data: png, mimeType: 'image/png' }]
@@ -83,7 +95,7 @@ async function dispatch(
   }
   switch (name) {
     case 'list_tabs': {
-      return text(json(tabs.list()))
+      return text(json(tabs.list().filter(tab => !tab.settingsSection)))
     }
 
     case 'new_tab': {
@@ -305,24 +317,15 @@ async function dispatch(
     case 'get_html': {
       const tab = tabs.requireTab(args.tabId as number | undefined)
       const selector = typeof args.selector === 'string' ? args.selector : undefined
-      const max = Math.min(Math.max(Number(args.maxChars) || 40000, 1000), 200000)
-      let html: string
-      if (selector) {
-        const r = await cdp.evalInPage<{ html?: string; error?: string }>(
-          tab,
-          scripts.buildOuterHtmlScript(selector)
-        )
-        if (r?.error) return errorText(r.error)
-        html = r.html ?? ''
-      } else {
-        html = await cdp.evalInPage<string>(tab, scripts.buildCleanBodyHtmlScript())
-      }
-      if (typeof html !== 'string') return errorText('failed to read HTML')
-      const total = html.length
-      if (total > max) {
-        html = html.slice(0, max) + `\n…(truncated, ${total - max} more chars; use selector to narrow down)`
-      }
-      return text(html)
+      const max = Math.floor(Math.min(Math.max(Number(args.maxChars) || DEFAULT_HTML_CHARS, 1000), 200000))
+      const offset = Math.floor(Math.min(Math.max(Number(args.offset) || 0, 0), Number.MAX_SAFE_INTEGER))
+      const r = await cdp.evalInPage<{ html?: string; error?: string; nextOffset?: number; total: number }>(
+        tab, scripts.buildHtmlSliceScript(selector, offset, max)
+      )
+      if (r?.error) return errorText(r.error)
+      if (typeof r?.html !== 'string') return errorText('failed to read HTML')
+      const next = r.nextOffset
+      return text(next === undefined ? r.html : `${r.html}\n…(truncated; ${r.total - next} chars remaining; nextOffset=${next}; pass offset to continue)`)
     }
 
     case 'query': {
@@ -331,7 +334,7 @@ async function dispatch(
       const limit = Math.min(Math.max(Number(args.limit) || 20, 1), 100)
       const r = await cdp.evalInPage<{ error?: string }>(tab, scripts.buildQueryScript(selector, limit))
       if (r && (r as { error?: string }).error) return errorText((r as { error: string }).error)
-      return text(json(r))
+      return text(JSON.stringify(r) ?? String(r))
     }
 
     case 'annotation_mode': {

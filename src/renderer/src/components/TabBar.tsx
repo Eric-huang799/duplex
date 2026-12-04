@@ -77,7 +77,7 @@ export function TabBar({ tabs, activeTabId, onSwitch, onClose, onNew, onNewIncog
                 🕶
               </span>
             )}
-            {shortTitle(tab, t('tab.new'))}
+            {tab.settingsSection ? t('settings.title') : shortTitle(tab, t('tab.new'))}
           </span>
           <button
             className="tab-close"

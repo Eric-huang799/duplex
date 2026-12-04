@@ -11,9 +11,9 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 export const TASK_PAUSE_REASON = new DOMException('任务已暂停', 'AbortError')
 
 const als = new AsyncLocalStorage<AbortController>()
-const active = new Map<AbortController, { owner?: string; tabId?: number; mutates?: boolean; unlink?: () => void }>()
+const active = new Map<AbortController, { owner?: string; tabId?: number; mutates?: boolean; tool?: string; unlink?: () => void }>()
 
-export function beginOperation(meta: { owner?: string; tabId?: number; mutates?: boolean } = {}, parent?: AbortSignal): AbortController {
+export function beginOperation(meta: { owner?: string; tabId?: number; mutates?: boolean; tool?: string } = {}, parent?: AbortSignal): AbortController {
   const ac = new AbortController()
   let unlink: (() => void) | undefined
   if (parent?.aborted) ac.abort(parent.reason)
@@ -36,11 +36,12 @@ export function runInOperation<T>(ac: AbortController, fn: () => Promise<T>): Pr
 }
 
 /** Returns true when at least one in-flight operation was actually aborted. */
-export function abortOperation(filter?: { owner?: string; tabId?: number; writesOnly?: boolean }): boolean {
+export function abortOperation(filter?: { owner?: string; tabId?: number; writesOnly?: boolean; tool?: string }): boolean {
   let any = false
   for (const [ac, meta] of active) {
     if (filter?.owner != null && meta.owner !== filter.owner) continue
     if (filter?.tabId != null && meta.tabId !== filter.tabId) continue
+    if (filter?.tool != null && meta.tool !== filter.tool) continue
     if (filter?.writesOnly && meta.mutates !== true) continue
     if (!ac.signal.aborted) {
       ac.abort()

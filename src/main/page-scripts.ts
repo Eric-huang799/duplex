@@ -451,7 +451,7 @@ export function buildQueryScript(selector: string, limit: number): string {
 })()`
 }
 
-export function buildCleanBodyHtmlScript(): string {
+function buildCleanBodyHtmlScript(): string {
   return `(() => {
   const clone = document.body.cloneNode(true);
   clone.querySelectorAll('script,style,noscript,template,link,meta,svg').forEach(n => {
@@ -467,7 +467,7 @@ export function buildCleanBodyHtmlScript(): string {
 })()`
 }
 
-export function buildOuterHtmlScript(selector: string): string {
+function buildOuterHtmlScript(selector: string): string {
   const sel = JSON.stringify(selector)
   return `(() => {
   const sel = ${sel};
@@ -478,8 +478,28 @@ export function buildOuterHtmlScript(selector: string): string {
     try { el = document.querySelector(sel); } catch (e) { return { error: 'invalid selector: ' + sel }; }
   }
   if (!el) return { error: 'element not found: ' + sel };
-  return { html: el.outerHTML, tag: el.tagName.toLowerCase() };
+  return { html: el.outerHTML };
 })()`
+}
+
+/** Return only the requested slice across the page-to-main boundary. */
+export function buildHtmlSliceScript(selector: string | undefined, offset: number, limit: number): string {
+  const source = selector ? buildOuterHtmlScript(selector) : buildCleanBodyHtmlScript()
+  return `(() => {
+    const result = ${source};
+    if (result?.error) return result;
+    const html = typeof result === 'string' ? result : result.html;
+    const total = html.length;
+    const isLowSurrogate = (at) => {
+      const unit = html.charCodeAt(at);
+      return unit >= 0xdc00 && unit <= 0xdfff;
+    };
+    let start = Math.min(${offset}, total);
+    if (start > 0 && isLowSurrogate(start)) start--;
+    let end = Math.min(start + ${limit}, total);
+    if (isLowSurrogate(end)) end--;
+    return { html: html.slice(start, end), total, ...(end < total ? { nextOffset: end } : {}) };
+  })()`
 }
 
 export interface AnnotatePoint {

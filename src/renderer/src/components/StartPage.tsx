@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { BookmarkRecord, HistoryRecord } from '../../../shared/protocol'
+import { DEFAULT_START_PAGE_BACKGROUND_MODE, type BookmarkRecord, type HistoryRecord, type StartPageBackground } from '../../../shared/protocol'
 import { buildOmniboxSuggestions, splitHighlight, stripUrlForDisplay, type OmniboxSuggestion } from '../../../shared/omnibox'
 import { useI18n } from '../i18n'
 import type { I18nKey } from '../../../shared/i18n'
@@ -36,6 +36,7 @@ export function StartPage({
   const [value, setValue] = useState('')
   const [now, setNow] = useState(() => new Date())
   const [bgFailed, setBgFailed] = useState(false)
+  const [background, setBackground] = useState<StartPageBackground | null>(null)
   const [engineKey, setEngineKey] = useState('baidu')
   const [engines, setEngines] = useState<Array<{ key: string; name: string }>>([])
   const [engineMenu, setEngineMenu] = useState<EngineMenuState>('closed')
@@ -46,6 +47,14 @@ export function StartPage({
   const menuTimerRef = useRef<number | null>(null)
   const [sugs, setSugs] = useState<OmniboxSuggestion[]>([])
   const [hl, setHl] = useState(-1)
+
+  useEffect(() => {
+    let active = true
+    void window.cobrowse.startBackgroundGet().catch((): StartPageBackground => ({ mode: DEFAULT_START_PAGE_BACKGROUND_MODE })).then(value => {
+      if (active) setBackground(value)
+    })
+    return () => { active = false }
+  }, [])
 
   useEffect(() => {
     void window.cobrowse.searchEngineGet().then((s) => {
@@ -221,8 +230,13 @@ export function StartPage({
   })
 
   return (
-    <div className="startpage">
-      {!bgFailed && (
+    <div className="startpage" data-background={background?.mode}>
+      {!bgFailed && background?.mode === 'custom' && background.custom && (
+        <div className="start-bg start-bg-custom">
+          <img src={background.custom.src} alt="" draggable={false} onError={() => setBgFailed(true)} />
+        </div>
+      )}
+      {!bgFailed && background?.mode === 'default' && (
         <>
           <picture className="start-bg start-bg-sharp">
             <source media="(prefers-color-scheme: dark)" srcSet="./start-bg-dark.jpg" />

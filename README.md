@@ -56,6 +56,7 @@ Previous: 0.2.10 introduced the panel-scoped agent model — **an agent gets bro
 | **opencode** | Live text + tool calls | `duplex` agent, `duplex_*` allowed | Panel message or plugin |
 | **Codex** | Local transcript | MCP injected for each panel launch/resume | `codex exec resume` |
 | **Claude Code** | Local transcript | MCP via `--mcp-config` for each panel launch/resume | `claude --resume` |
+| **DeepSeek Harness** | Local transcript | MCP registered on each ACP session | ACP session resume |
 | **Gemini / Qwen / custom** | Transcript / stream | Depends on the CLI's own tools | CLI-specific |
 
 ## Why Duplex
@@ -199,6 +200,12 @@ Open the Duplex panel, select **Claude Code**, choose a model and start or resum
 - Duplex writes a temporary MCP config and passes it with `--mcp-config`; it also appends the browser instruction and allows the `mcp__duplex` tools for that invocation.
 - There is no user-level `duplex` MCP server in Claude Code's configuration.
 - Claude Code keeps its own authentication and model configuration; transcripts are mirrored and panel replies use `claude --resume`.
+
+### DeepSeek Harness
+
+Select **DeepSeek Harness** in the AI panel to start a conversation or open and continue one from its history. Duplex detects the Windows desktop installation in its default location or uses `dsh` from PATH. The Harness installation and its authentication supply the runtime and model.
+
+Duplex attaches its browser MCP server when it creates or resumes the ACP session. Use the **Workspace** panel to choose a browser permission level for Harness. The browser MCP connection is scoped to this Duplex-launched session.
 
 ### Gemini, Qwen and custom CLIs
 

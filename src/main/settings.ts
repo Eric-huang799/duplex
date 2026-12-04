@@ -9,6 +9,7 @@ import {
   type AuthType
 } from './agent/providers'
 import type { LlmProtocol } from '../shared/llm'
+import type { DevToolsDock } from '../shared/protocol'
 import { DEFAULT_ENGINE, SEARCH_ENGINES, type SearchEngine } from '../shared/search'
 import { normalizeBinding } from '../shared/hotkeys'
 import { isShortcutAction } from '../shared/shortcuts'
@@ -45,10 +46,12 @@ export interface AgentConfig {
   allowCustomHost?: boolean
   /** Per-provider streaming idle timeout in milliseconds. */
   idleTimeoutMs?: number
+  imageInput?: boolean
 }
 
 const cache: {
   theme: ThemeSetting
+  devToolsDock: DevToolsDock
   language: LangSetting
   session: SavedSession | null
   agentProviders: AgentProvider[]
@@ -62,6 +65,7 @@ const cache: {
   shortcuts: Record<string, string>
 } = {
   theme: 'system',
+  devToolsDock: 'right',
   language: 'system',
   session: null,
   agentProviders: [],
@@ -241,6 +245,7 @@ function sanitizeShortcutOverrides(value: unknown): Record<string, string> {
 
 export function loadSettings(): {
   theme: ThemeSetting
+  devToolsDock: DevToolsDock
   language: LangSetting
   session: SavedSession | null
   agentProviders: AgentProvider[]
@@ -261,6 +266,7 @@ export function loadSettings(): {
     raw = {}
   }
   if (isValidTheme(raw.theme)) cache.theme = raw.theme
+  cache.devToolsDock = raw.devToolsDock === 'bottom' ? 'bottom' : 'right'
   if (isValidLangSetting(raw.language)) cache.language = raw.language
   if (typeof raw.searchEngine === 'string' && raw.searchEngine in SEARCH_ENGINES) {
     cache.searchEngine = raw.searchEngine as SearchEngine
@@ -298,6 +304,7 @@ export function loadSettings(): {
   if (raw.shortcuts !== undefined) cache.shortcuts = sanitizeShortcutOverrides(raw.shortcuts)
   return {
     theme: cache.theme,
+    devToolsDock: cache.devToolsDock,
     language: cache.language,
     session: cache.session,
     agentProviders: cache.agentProviders,
@@ -326,7 +333,8 @@ export function activeAgentConfig(): AgentConfig | null {
     authSource: p.authSource,
     providerName: p.name,
     allowCustomHost: p.allowCustomHost,
-    idleTimeoutMs: p.idleTimeoutMs
+    idleTimeoutMs: p.idleTimeoutMs,
+    imageInput: p.imageInput
   }
 }
 
@@ -334,6 +342,10 @@ export function saveTheme(theme: ThemeSetting): SaveResult {
   const r = savePatch({ theme })
   if (r.ok) cache.theme = theme
   return r
+}
+
+export function saveDevToolsDock(devToolsDock: DevToolsDock): SaveResult {
+  return savePatch({ devToolsDock })
 }
 
 export function saveLanguage(language: LangSetting): SaveResult {

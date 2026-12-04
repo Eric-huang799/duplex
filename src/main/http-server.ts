@@ -494,7 +494,16 @@ async function handle(
       sendJson(res, 400, { error: 'url must be http(s)' })
       return
     }
-    deps.tabs.createTab(target, { background: true })
+    const caller = externalCaller(req.headers['duplex-caller-id'])
+    if (!caller) {
+      sendJson(res, 400, { error: 'duplex-caller-id must be 1–128 ASCII identifier characters' })
+      return
+    }
+    const result = await withCaller(caller, () => deps.executeTool('new_tab', { url: target }, undefined, { openInBackground: true }))
+    if (result.isError) {
+      sendJson(res, 403, { error: result.content.find(item => item.type === 'text')?.text ?? 'Browser operation denied' })
+      return
+    }
     sendJson(res, 200, { ok: true, url: target })
     return
   }
@@ -545,19 +554,23 @@ async function handle(
   sendJson(res, 404, { error: `not found: ${url.pathname}` })
 }
 
+function externalCaller(raw: string | string[] | undefined): string | null {
+  if (raw === undefined) return 'mcp:direct'
+  if (typeof raw !== 'string' || !/^[A-Za-z0-9:._-]{1,128}$/.test(raw)) return null
+  return raw === 'builtin' || raw.startsWith('builtin:') || raw === 'direct' ? 'mcp:direct' : raw
+}
+
 async function handleMcpPost(
   req: IncomingMessage,
   res: ServerResponse,
   body: unknown,
   deps: HttpServerDeps
 ): Promise<void> {
-  const rawCaller = req.headers['duplex-caller-id']
-  if (rawCaller !== undefined && (typeof rawCaller !== 'string' ||
-    !/^[A-Za-z0-9:._-]{1,128}$/.test(rawCaller))) {
+  const callerID = externalCaller(req.headers['duplex-caller-id'])
+  if (!callerID) {
     sendJson(res, 400, { error: 'duplex-caller-id must be 1–128 ASCII identifier characters' })
     return
   }
-  const callerID = rawCaller ?? 'mcp:direct'
   const server = new McpServer({ name: 'duplex', version: deps.version })
   for (const def of toolDefs) {
     if (def.internal) continue
@@ -566,7 +579,8 @@ async function handleMcpPost(
       def.name,
       { description: def.description, inputSchema: def.input },
       async (args: Record<string, unknown>) => {
-        const result = await withCaller(callerID, () => deps.executeTool(def.name, args ?? {}))
+        const result = await withCaller(callerID, () =>
+          deps.executeTool(def.name, args ?? {}, undefined, def.name === 'screenshot' ? { forwardScreenshotPixels: true } : undefined))
         return result as { content: Array<{ type: 'text'; text: string }> }
       }
     )

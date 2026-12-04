@@ -23,6 +23,7 @@ export interface AgentProvider {
   allowCustomHost?: boolean
   /** Per-provider streaming idle timeout in milliseconds. */
   idleTimeoutMs?: number
+  imageInput?: boolean
 }
 
 export interface MaskedProvider {
@@ -36,6 +37,7 @@ export interface MaskedProvider {
   authSource?: AuthSource
   allowCustomHost?: boolean
   idleTimeoutMs?: number
+  imageInput?: boolean
 }
 
 export function newProviderId(): string {
@@ -61,7 +63,8 @@ export function maskProviders(list: AgentProvider[]): MaskedProvider[] {
     authType: p.authType,
     authSource: p.authSource,
     allowCustomHost: p.allowCustomHost,
-    idleTimeoutMs: p.idleTimeoutMs
+    idleTimeoutMs: p.idleTimeoutMs,
+    imageInput: p.imageInput
   }))
 }
 
@@ -95,6 +98,7 @@ export function normalizeProviderState(input: {
           o.authSource === 'codex' || o.authSource === 'opencode' ? o.authSource : undefined,
         allowCustomHost:
           typeof o.allowCustomHost === 'boolean' ? o.allowCustomHost : undefined,
+        imageInput: o.protocol === 'openai-responses' && o.imageInput === true ? true : undefined,
         idleTimeoutMs:
           typeof o.idleTimeoutMs === 'number' &&
           Number.isFinite(o.idleTimeoutMs) &&

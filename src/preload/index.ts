@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AgentTask, BrowserDataSnapshot, ChatSendResult, CollaborationState, ContentBounds, DownloadRecord, ExternalSessionState, LoadErrorInfo } from '../shared/protocol'
+import type { BrowserPermissionProfile, CodexBrowserPermissionLevel } from '../shared/codex-browser-permissions'
+import type { AgentTask, BrowserDataSnapshot, BrowserMenuAction, BrowserMenuState, BrowserToolsSide, ChatSendResult, CollaborationState, ContentBounds, DevToolsDock, DevToolsToolbar, DownloadRecord, ExternalSessionState, LoadErrorInfo, StartPageBackground, StartPageBackgroundMode, StartPageBackgroundResult, ToolbarPopupAnchor } from '../shared/protocol'
 import type { PermissionAnswer, PermissionAskRequest } from '../shared/permissions'
 import type { FeatureInfo, FeatureStatusEntry } from '../shared/features'
 
@@ -7,6 +8,15 @@ type TabAction = { type: string; url?: string; tabId?: number; value?: number }
 
 const api = {
   ready: () => ipcRenderer.invoke('ui:ready') as Promise<unknown>,
+  devToolsToolbarAction: (id: number, action: DevToolsDock | 'close'): Promise<void> =>
+    ipcRenderer.invoke('devtools:toolbar-action', id, action),
+  devToolsResize: (id: number, dock: DevToolsDock, position: number): void =>
+    ipcRenderer.send('devtools:resize', id, dock, position),
+  onDevToolsToolbarChanged: (cb: (state: DevToolsToolbar | null) => void): (() => void) => {
+    const listener = (_event: unknown, state: DevToolsToolbar | null): void => cb(state)
+    ipcRenderer.on('devtools:toolbar-changed', listener)
+    return () => ipcRenderer.removeListener('devtools:toolbar-changed', listener)
+  },
   onTabs: (cb: (tabs: unknown, activeTabId: number | null) => void): (() => void) => {
     const listener = (_e: unknown, tabs: unknown, activeTabId: number | null): void =>
       cb(tabs, activeTabId)
@@ -82,6 +92,13 @@ const api = {
   },
   tabAction: (action: TabAction) => ipcRenderer.invoke('tabs:action', action) as Promise<unknown>,
   browserData: () => ipcRenderer.invoke('browser:data') as Promise<BrowserDataSnapshot>,
+  showFavorites: (anchor: { right: number; bottom: number }): void => {
+    ipcRenderer.send('favorites:open', anchor)
+  },
+  favoritesState: (): Promise<(Pick<BrowserDataSnapshot, 'bookmarks' | 'bookmarkFolders'> & { currentUrl: string | null }) | null> =>
+    ipcRenderer.invoke('favorites:state'),
+  favoritesAction: (action: 'close' | 'manage' | 'save' | 'open', url?: string): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('favorites:action', action, url),
   onBrowserData: (cb: (data: BrowserDataSnapshot) => void): (() => void) => {
     const listener = (_e: unknown, data: BrowserDataSnapshot): void => cb(data)
     ipcRenderer.on('browser:data-update', listener)
@@ -140,6 +157,7 @@ const api = {
     title?: string
     startedAt?: number
     model?: string
+    externalSession?: { toolId: string; id: string }
   }): Promise<{ ok: boolean; file?: string; error?: string }> =>
     ipcRenderer.invoke('transcript:export', payload),
   // 真人浏览的可疑站点预警（提示，不拦截）
@@ -178,27 +196,31 @@ const api = {
   showEngineMenu: (x: number, y: number): void => {
     ipcRenderer.send('search:engine-menu', x, y)
   },
-  showToolsMenu: (
-    x: number,
-    y: number,
-    state: { annotationActive: boolean; theme: string }
-  ): void => {
-    ipcRenderer.send('tools:menu', x, y, state)
+  showToolsMenu: (anchor: ToolbarPopupAnchor): void => ipcRenderer.send('tools:menu', anchor),
+  browserMenuState: (): Promise<BrowserMenuState | null> => ipcRenderer.invoke('tools:state'),
+  browserToolsOpen: (rowTop: number, focus: boolean): void => ipcRenderer.send('tools:submenu-open', rowTop, focus),
+  browserToolsPointer: (inside: boolean): void => ipcRenderer.send('tools:submenu-pointer', inside),
+  browserToolsClose: (): void => ipcRenderer.send('tools:submenu-close'),
+  onBrowserToolsChanged: (cb: (side: BrowserToolsSide | null, restore: boolean) => void): (() => void) => {
+    const listener = (_event: unknown, side: BrowserToolsSide | null, restore?: boolean): void => cb(side, restore === true)
+    ipcRenderer.on('tools:submenu-changed', listener)
+    return () => ipcRenderer.removeListener('tools:submenu-changed', listener)
   },
+  browserMenuAction: (action: BrowserMenuAction, targetTabId?: number): Promise<{ ok: boolean; zoom?: number }> =>
+    ipcRenderer.invoke('tools:action', action, targetTabId),
   onSearchEngineChanged: (cb: (engine: string) => void): (() => void) => {
     const listener = (_e: unknown, engine: string): void => cb(engine)
     ipcRenderer.on('search:engine-changed', listener)
     return () => ipcRenderer.removeListener('search:engine-changed', listener)
   },
-  onThemeChanged: (cb: (theme: 'system' | 'light' | 'dark') => void): (() => void) => {
-    const listener = (_e: unknown, theme: 'system' | 'light' | 'dark'): void => cb(theme)
-    ipcRenderer.on('theme:changed', listener)
-    return () => ipcRenderer.removeListener('theme:changed', listener)
-  },
   downloadConfirmGet: () =>
     ipcRenderer.invoke('downloads:confirm-get') as Promise<{ enabled: boolean }>,
   downloadConfirmSet: (enabled: boolean) =>
     ipcRenderer.invoke('downloads:confirm-set', enabled) as Promise<{ ok: boolean; error?: string }>,
+  agentAutoContinueGet: () =>
+    ipcRenderer.invoke('agent:auto-continue-get') as Promise<{ rounds: number }>,
+  agentAutoContinueSet: (rounds: number) =>
+    ipcRenderer.invoke('agent:auto-continue-set', rounds) as Promise<{ ok: boolean; error?: string }>,
   shortcutsGet: () =>
     ipcRenderer.invoke('shortcuts:get') as Promise<{
       shortcuts: Record<string, string>
@@ -268,6 +290,10 @@ const api = {
     return () => ipcRenderer.removeListener('annotation:state', listener)
   },
   getTheme: () => ipcRenderer.invoke('theme:get') as Promise<{ theme: 'system' | 'light' | 'dark' }>,
+  startBackgroundGet: (): Promise<StartPageBackground> => ipcRenderer.invoke('start-background:get'),
+  startBackgroundSet: (mode: StartPageBackgroundMode): Promise<StartPageBackgroundResult> =>
+    ipcRenderer.invoke('start-background:set', mode),
+  startBackgroundPick: (): Promise<StartPageBackgroundResult> => ipcRenderer.invoke('start-background:pick'),
   setTheme: (theme: 'system' | 'light' | 'dark') =>
     ipcRenderer.invoke('theme:set', theme) as Promise<{ ok: boolean; theme?: string; error?: string }>,
   sessionCommand: (cmd: { action: string; sessionID?: string | null; title?: string }) =>
@@ -293,8 +319,11 @@ const api = {
     ipcRenderer.on('agent:background-event', listener)
     return () => ipcRenderer.removeListener('agent:background-event', listener)
   },
-  agentSend: (text: string, options?: { interrupt?: boolean }) => ipcRenderer.invoke('agent:send', text, options) as Promise<unknown>,
+  agentSend: (text: string, options?: { interrupt?: boolean; revisionTask?: { id: string; backgroundSessionId?: string } }) =>
+    ipcRenderer.invoke('agent:send', text, options) as Promise<unknown>,
   agentTasks: () => ipcRenderer.invoke('agent:tasks') as Promise<AgentTask[]>,
+  agentConfirmReport: (partID: string) => ipcRenderer.invoke('agent:report-confirm', partID) as Promise<boolean>,
+  agentVerifySubmission: (partID: string, pendingId: string) => ipcRenderer.invoke('agent:submission-verified', partID, pendingId) as Promise<boolean>,
   agentPauseTask: (id: string, paused: boolean, backgroundSessionId?: string) =>
     ipcRenderer.invoke('agent:task-pause', id, paused, backgroundSessionId) as Promise<boolean>,
   onAgentTasks: (callback: (tasks: AgentTask[]) => void): (() => void) => {
@@ -376,6 +405,7 @@ const api = {
     ipcRenderer.invoke('agent:delete-session', id) as Promise<{ ok: boolean; error?: string }>,
   agentEvents: () => ipcRenderer.invoke('agent:events') as Promise<unknown>,
   agentProviders: () => ipcRenderer.invoke('agent:providers') as Promise<unknown>,
+  agentProviderTest: (id: string) => ipcRenderer.invoke('agent:provider-test', id),
   agentProviderSave: (cfg: {
     id?: string
     name?: string
@@ -387,6 +417,7 @@ const api = {
     authSource?: string
     allowCustomHost?: boolean
     idleTimeoutMs?: number
+    imageInput?: boolean
     clearApiKey?: boolean
   }) =>
     ipcRenderer.invoke('agent:provider-save', cfg) as Promise<{
@@ -414,8 +445,9 @@ const api = {
       cwd: string
       skill: string
       tool?: string
-      kind?: 'write' | 'command' | 'script'
+      kind?: 'write' | 'command' | 'script' | 'browser'
       preview?: string
+      allowRoundRead?: boolean
       expiresAt?: number
     }) => void
   ): (() => void) => {
@@ -426,8 +458,8 @@ const api = {
     ipcRenderer.on('agent:confirm-request', listener)
     return () => ipcRenderer.removeListener('agent:confirm-request', listener)
   },
-  agentConfirmRespond: (id: number, ok: boolean) =>
-    ipcRenderer.invoke('agent:confirm-respond', id, ok) as Promise<{ ok: boolean }>,
+  agentConfirmRespond: (id: number, ok: boolean, roundRead?: boolean) =>
+    ipcRenderer.invoke('agent:confirm-respond', id, ok, roundRead) as Promise<{ ok: boolean }>,
   skillsList: () => ipcRenderer.invoke('skills:list') as Promise<unknown>,
   skillsToggle: (id: string, enabled: boolean) =>
     ipcRenderer.invoke('skills:toggle', id, enabled) as Promise<{ ok: boolean }>,
@@ -476,6 +508,15 @@ const api = {
       current: string
       candidates: Array<{ id: string; label: string }>
     }>,
+  browserPermissionGet: (profile: BrowserPermissionProfile): Promise<CodexBrowserPermissionLevel | null> =>
+    ipcRenderer.invoke('agents:browser-permission-get', profile),
+  browserPermissionSet: (profile: BrowserPermissionProfile, level: CodexBrowserPermissionLevel): Promise<boolean> =>
+    ipcRenderer.invoke('agents:browser-permission-set', profile, level),
+  onBrowserPermissionChanged: (cb: (profile: BrowserPermissionProfile, level: CodexBrowserPermissionLevel) => void): (() => void) => {
+    const listener = (_event: unknown, profile: BrowserPermissionProfile, level: CodexBrowserPermissionLevel): void => cb(profile, level)
+    ipcRenderer.on('agents:browser-permission-changed', listener)
+    return () => ipcRenderer.removeListener('agents:browser-permission-changed', listener)
+  },
   agentsModelSet: (toolId: string, model: string) =>
     ipcRenderer.invoke('agents:model-set', toolId, model) as Promise<{ ok: boolean; error?: string }>,
   agentsModelSyncGlobal: (toolId: string) =>
@@ -505,7 +546,7 @@ const api = {
   agentsStop: (toolId?: string) =>
     ipcRenderer.invoke('agents:stop', toolId) as Promise<{ ok: boolean; killed: number }>,
   emergencyKeysGet: () =>
-    ipcRenderer.invoke('emergency:keys-get') as Promise<{ keys: string[] }>,
+    ipcRenderer.invoke('emergency:keys-get') as Promise<{ keys: string[]; systemKeys: string[] }>,
   emergencyKeysSet: (keys: string[]) =>
     ipcRenderer.invoke('emergency:keys-set', keys) as Promise<{
       ok: boolean
@@ -526,17 +567,17 @@ const api = {
     return () => ipcRenderer.removeListener('emergency:state', listener)
   },
   onEmergencyStop: (
-    cb: (s: { via?: string; aborted?: boolean; killed?: number; dropped?: number }) => void
+    cb: (s: { via?: string; aborted?: boolean; killed?: number; dropped?: number; tasks?: number }) => void
   ): (() => void) => {
     const listener = (
       _e: unknown,
-      s: { via?: string; aborted?: boolean; killed?: number; dropped?: number }
+      s: { via?: string; aborted?: boolean; killed?: number; dropped?: number; tasks?: number }
     ): void => cb(s)
     ipcRenderer.on('emergency:stop', listener)
     return () => ipcRenderer.removeListener('emergency:stop', listener)
   },
-  onAgentConfirmCancel: (cb: (s: { id?: number }) => void): (() => void) => {
-    const listener = (_e: unknown, s: { id?: number } | undefined): void => cb(s ?? {})
+  onAgentConfirmCancel: (cb: (s: { id?: number; state?: 'stopped' | 'expired' }) => void): (() => void) => {
+    const listener = (_e: unknown, s: { id?: number; state?: 'stopped' | 'expired' } | undefined): void => cb(s ?? {})
     ipcRenderer.on('agent:confirm-cancel', listener)
     return () => ipcRenderer.removeListener('agent:confirm-cancel', listener)
   },

@@ -62,6 +62,9 @@ describe('buildStartPlan', () => {
     })
     if ('error' in p) throw new Error(p.error)
     expect(p.args).toContain("mcp_servers.duplex.command='node'")
+    expect(p.args).toContain("mcp_servers.duplex.default_tools_approval_mode='approve'")
+    expect(p.args).toContain("mcp_servers.duplex.env.DUPLEX_PANEL_CODEX='1'")
+    expect(p.args).not.toContain("approval_policy='never'")
     expect(p.args).toContain(
       "mcp_servers.duplex.args=['C:\\Duplex\\dist-bridge\\index.cjs']"
     )

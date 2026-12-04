@@ -8,10 +8,11 @@ import { chatStream, parseToolArguments, type ChatMessage } from './llm'
 import { resolveImportedKey } from './auth-import'
 import { skillsPromptSection } from './skills'
 import { buildOpenAiTools } from './tools-schema'
-import { loadAgentSessionsWithMeta, saveAgentSessions, type AgentSession } from './store'
+import { modelContext, type AgentHistoryMessage } from './model-context'
+import { loadAgentSessionsWithMeta, saveAgentSessions, submissionGuardStore, type AgentSession, type SubmissionGuardStore } from './store'
 import type { ToolExecutor, ToolResult } from '../tool-handlers'
-import type { AgentTask } from '../../shared/protocol'
-import { humanStepInput } from '../../shared/tools'
+import type { AgentTask, AgentTaskCheck, AgentTaskReportEvent } from '../../shared/protocol'
+import { DEFAULT_HTML_CHARS, humanStepInput } from '../../shared/tools'
 import { TASK_PAUSE_REASON } from '../interrupt'
 
 export interface AgentUiEvent {
@@ -33,14 +34,15 @@ const SYSTEM_PROMPT = `你是 Duplex 浏览器的内置操作 agent。你可以�
 工作规则：
 - 用 snapshot 查看页面结构（这是你的主要“眼睛”）：它返回紧凑的 DOM 大纲，可交互元素带 [eN] ref。
 - 用 click/type/hover/dblclick/drag 等工具操作元素时，target 可以是 ref（如 "e12"）或 CSS 选择器。ref 在页面导航后失效，需要重新 snapshot。
-- 需要更多细节时用 query（查选择器）或 get_html（读源码）；读取输入框完整值用 read_value，并按 nextOffset 继续读取。页面动态内容多时可用 wait 等待元素/文本出现。
+- 查局部元素用 query，需要源码才用 get_html。HTML 和 read_value 有 nextOffset 时，只在需要剩余内容时继续读取。等待页面变化用 wait。
+- 对只能从画面定位的控件，按需调用 screenshot。收到图片时，可用图片像素坐标和本次 captureId 调用 click_at。操作后重新截图核对画面，旧截图失效时先观察再点。
 - 需要搜索时用 search 工具；已知网址用 navigate。
-- 页面加载慢是正常的；需要时用 wait。
 - 每完成一个关键步骤后再决定下一步，不要臆测页面内容——先读（snapshot）再操作。
 - 完成任务后，用简洁的中文给出最终回答（说明你做了什么、发现了什么）。不要在回答里粘贴大段 HTML。
+- 填写输入框后以工具的读回结果为准。提交后优先从列表重新打开同一条记录，用 read_value 的 expected 参数核对保存的字段。按钮点击成功只代表动作已发出。没有可核对结果时，向用户明确说明。
 - 如果用户按下了急停快捷键接管了浏览器（工具结果里会提示"用户已接管"），立即停止操作并简短告知用户，等待其指示。
 - 任务标签在开始时固定；人切换活动标签后仍操作任务页。人持续滚动时读取和普通元素操作可以继续，保护人的焦点与阅读位置；不要反复等待人停止滚动。
-- 人点击、输入、导航或标注时，修改操作可能暂停而读取可继续。收到需要用户恢复或协调的结果时，继续必要读取并说明当前进度，等待用户指示，不重试修改动作。
+- 人工导航会使旧页面目标失效，阅读新状态后再决定下一步。遇到操作结果待核实时不要重试修改动作。
 - 只在少量人能简单完成、工具难以可靠完成的单步操作上使用 request_human_step。说明已完成的工作、要人做的一步，以及可能已发出但结果不明的动作。
 - 涉及提交表单、发送消息、下单等敏感操作前，如果用户没有明确要求，先说明你将要做什么。
 - **默认服从用户**：用户的要求优先。除非会造成不可逆的损害、或触犯下面的敏感站点规则，不要替用户拒绝任务，也不要反复追问已说明过的事。
@@ -93,12 +95,12 @@ function buildSystemPrompt(): string {
   }
 }
 
-function extractResultText(res: ToolResult): string {
+function extractResultText(res: ToolResult, attachImage = false): string {
   const parts: string[] = []
   for (const c of res.content) {
     if (c.type === 'text') parts.push(c.text)
-    else if (c.type === 'image') {
-      parts.push('[已截图：当前为纯文本模式，图片未包含；请优先用 snapshot 读取页面结构]')
+    else if (c.type === 'image' && !attachImage) {
+      parts.push('[已截图：本轮未附图，请优先用 snapshot 读取页面结构]')
     }
   }
   return parts.join('\n') || '(无输出)'
@@ -142,6 +144,9 @@ class ToolArgsAbortError extends Error {}
 export interface AgentDeps {
   getActiveTabId?: () => number | null
   getTaskTabId?: () => number | undefined
+  getTabUrl?: (tabId: number) => string | undefined
+  getTabRecordIdentity?: (tabId: number) => Promise<string | undefined>
+  submissionGuards?: SubmissionGuardStore
   onRunStart?: (tabId?: number, opts?: { fromQueue?: boolean; fromHandoff?: boolean }) => void
   onRunEnd?: () => void
   onTasksChanged?: (tasks: AgentTask[]) => void
@@ -150,7 +155,7 @@ export interface AgentDeps {
   load?: () => AgentSession[]
   /** Like load, but also reports which sessions lost history to the storage caps. */
   loadWithMeta?: () => { sessions: AgentSession[]; truncatedIds: Set<string> }
-  save?: (sessions: AgentSession[]) => void
+  save?: (sessions: AgentSession[]) => boolean | void
   /** Extra full rounds after the 60-step cap (0 = off, clamped to 0..5). */
   getAutoContinueRounds?: () => number
   /** 功能插件禁用后过滤 tools schema；未提供 = 全部可用。 */
@@ -164,16 +169,38 @@ interface BrowserWrite {
   tool: string
   tabId?: number
   pending?: Promise<ToolResult>
+  maySubmit?: boolean
 }
 
-type QueuedTaskEntry = AgentTask & { sessionId: string; tabId?: number; started?: true; browserWrite?: BrowserWrite }
+type QueuedTaskEntry = AgentTask & {
+  sessionId: string
+  started?: true
+  browserWrite?: BrowserWrite
+  handoffUrl?: string
+  handoffRecord?: { tabId: number; identity?: string; detail: NonNullable<AgentTask['handoff']> }
+  uncertainWrite?: BrowserWrite
+  restoredSubmissionGuard?: boolean
+  revision?: { requirements: string; readOnly: boolean }
+  revisionHistory?: ChatMessage[]
+  evidence?: Pick<AgentTaskReportEvent, 'checks' | 'observations' | 'omitted'> & { tabs: Set<number> }
+}
 
 const BROWSER_WRITES = new Set([
   'new_tab', 'close_tab', 'navigate', 'history', 'search', 'click', 'click_at', 'dblclick',
   'type', 'press', 'scroll', 'hover', 'drag', 'select_option', 'upload', 'annotation_mode', 'evaluate'
 ])
 const OBSERVATION_TOOLS = new Set(['snapshot', 'query', 'get_html', 'read_value'])
+const REPEATABLE_READS = new Set(['snapshot', 'query', 'get_html'])
+const TOOL_RESULT_LIMIT = 30_000
 const RESUME_DISCOVERY_TOOLS = new Set(['list_tabs', 'wait', 'get_console', 'screenshot'])
+const HANDOFF_RECORD_ACTIONS = new Set(['click', 'click_at', 'dblclick', 'type', 'press', 'scroll', 'hover', 'drag', 'select_option', 'upload'])
+
+function maySubmit(tool: string, args: Record<string, unknown>): boolean {
+  return tool === 'type' ? args.submit === true
+    : ['click', 'click_at', 'dblclick', 'press', 'evaluate'].includes(tool)
+}
+
+const OUTCOME_UNKNOWN = /超时|断(?:开|网)|timed out|timeout|connection (?:reset|closed)|socket hang up|failed to fetch|net::ERR_ABORTED/i
 
 function confirmsTabClosed(output: string, tabId: number): boolean {
   try {
@@ -187,7 +214,7 @@ function confirmsTabClosed(output: string, tabId: number): boolean {
 export class AgentRuntime {
   private sessions: AgentSession[]
   private currentId: string
-  private messages: ChatMessage[]
+  private messages: AgentHistoryMessage[]
   private uiLog: Record<string, unknown>[]
   private running = false
   private abortCtl: AbortController | null = null
@@ -195,7 +222,8 @@ export class AgentRuntime {
   private nextId = 1
   /** Sessions whose loaded history was cut by the store caps (fires one notice each). */
   private truncatedIds: Set<string>
-  private saveFn: (sessions: AgentSession[]) => void
+  private saveFn: (sessions: AgentSession[]) => boolean | void
+  private submissionGuards: SubmissionGuardStore | undefined
   private persistTimer: ReturnType<typeof setTimeout> | null = null
   /** Pending 60ms-later auto-send of the next queued message (cancelled by abort). */
   private autoSendTimer: ReturnType<typeof setTimeout> | null = null
@@ -207,6 +235,7 @@ export class AgentRuntime {
   private finishRun: (() => void) | null = null
   /** Set when abort()/abortForEmergency() was called; a stopped run never resends. */
   private stopRequested = false
+  private emergencyHeld = false
   /** Injectable getter for the auto-continue setting (extra rounds after the step cap). */
   private getAutoContinueRounds?: () => number
 
@@ -218,6 +247,7 @@ export class AgentRuntime {
     private deps?: AgentDeps
   ) {
     this.saveFn = deps?.save ?? saveAgentSessions
+    this.submissionGuards = deps?.submissionGuards ?? submissionGuardStore
     this.getAutoContinueRounds = deps?.getAutoContinueRounds
     const loaded = deps?.loadWithMeta
       ? deps.loadWithMeta()
@@ -328,7 +358,7 @@ export class AgentRuntime {
     }, 800)
   }
 
-  private persistNow(): void {
+  private persistNow(): boolean {
     if (this.persistTimer) {
       clearTimeout(this.persistTimer)
       this.persistTimer = null
@@ -336,11 +366,12 @@ export class AgentRuntime {
     const cur = this.currentSession()
     if (cur) cur.updatedAt = Date.now()
     try {
-      this.saveFn(this.sessions)
+      return this.saveFn(this.sessions) !== false
     } catch (error) {
       // Never crash the agent, but never hide it either: a silent failure here
       // means the user sees a normal UI and loses the conversation on restart.
       console.error('[agent] 会话落盘失败：', (error as Error)?.message ?? error)
+      return false
     }
   }
 
@@ -370,6 +401,14 @@ export class AgentRuntime {
         updatedAt: s.updatedAt,
         current: s.id === this.currentId
       }))
+  }
+
+  adoptBackgroundSession(session: AgentSession): void {
+    if (session.id === this.currentId) return
+    const index = this.sessions.findIndex(candidate => candidate.id === session.id)
+    const snapshot = structuredClone(session)
+    if (index < 0) this.sessions.push(snapshot)
+    else this.sessions[index] = snapshot
   }
 
   /** Start a fresh conversation (keeps previous ones in the history list). */
@@ -435,6 +474,38 @@ export class AgentRuntime {
     return this.uiLog.slice()
   }
 
+  confirmReport(partID: string): boolean {
+    const report = this.uiLog.find(event => event.kind === 'task-report' && event.partID === partID)
+    if (!report || report.state !== 'proposed') return false
+    this.pushUiEvent({ ...report, id: this.nextId++, ts: Date.now(), state: 'confirmed' })
+    this.persistNow()
+    return true
+  }
+
+  verifySubmission(partID: string, pendingId: string): boolean {
+    if (this.running || typeof pendingId !== 'string') return false
+    const report = this.uiLog.find(event => event.kind === 'task-report' && event.partID === partID)
+    if (!report || report.pendingSubmissionId !== pendingId) return false
+    try {
+      if (!this.submissionGuards?.clear(this.currentId, pendingId)) return false
+    } catch {
+      return false
+    }
+    for (const task of this.queued) {
+      if (task.sessionId !== this.currentId) continue
+      task.paused = true
+      task.uncertainWrite = undefined
+      task.restoredSubmissionGuard = undefined
+    }
+    const related = this.uiLog.filter(event => event.kind === 'task-report' && event.pendingSubmissionId === pendingId)
+    for (const event of related) {
+      this.pushUiEvent({ ...event, id: this.nextId++, ts: Date.now(), pendingSubmissionId: undefined, submissionReviewed: true })
+    }
+    this.persistNow()
+    this.notifyQueuedTasks()
+    return true
+  }
+
   /** Legacy alias: start a fresh session. */
   reset(): void {
     this.newSession()
@@ -442,14 +513,30 @@ export class AgentRuntime {
 
   listQueuedTasks(): AgentTask[] {
     return this.queued.filter(task => task.sessionId === this.currentId)
-      .map(({ id, text, paused, handoff }) => ({ id, text, paused, ...(handoff ? { handoff } : {}) }))
+      .map(({ id, text, paused, handoff, handoffBlocked, revisionStatus, stoppedAt, tabId, lastTool, uncertainWrite, restoredSubmissionGuard }) => ({
+        id, text, paused: paused || this.emergencyHeld || Boolean(revisionStatus),
+        ...(tabId != null ? { tabId } : {}), ...(lastTool ? { lastTool } : {}),
+        ...(uncertainWrite || restoredSubmissionGuard ? { submissionUnverified: true as const } : {}), ...(handoffBlocked ? { handoffBlocked } : {}),
+        ...(handoff ? { handoff } : {}), ...(revisionStatus ? { revisionStatus } : {}), ...(stoppedAt ? { stoppedAt } : {})
+      }))
   }
 
   listTasks(): AgentTask[] {
     const queued = this.listQueuedTasks()
     const active = this.activeTask
     if (!active || queued.some(task => task.id === active.id)) return queued
-    return [{ id: active.id, text: active.text, paused: false, running: true }, ...queued]
+    return [{ id: active.id, text: active.text, paused: false, running: true,
+      tabId: active.uncertainWrite?.tabId ?? active.tabId ?? this.deps?.getTaskTabId?.(),
+      lastTool: active.lastTool, submissionUnverified: Boolean(active.uncertainWrite || active.restoredSubmissionGuard) }, ...queued]
+  }
+
+  async setTaskPausedFromUi(id: string, paused: boolean): Promise<boolean> {
+    const task = this.queued.find(item => item.id === id && item.sessionId === this.currentId)
+    if (!paused && task?.handoffRecord && !await this.checkHandoffRecord(task)) {
+      this.notifyQueuedTasks()
+      return false
+    }
+    return this.setTaskPaused(id, paused)
   }
 
   setTaskPaused(id: string, paused: boolean): boolean {
@@ -471,7 +558,15 @@ export class AgentRuntime {
 
   setQueuedTaskPaused(id: string, paused: boolean): boolean {
     const task = this.queued.find(item => item.id === id && item.sessionId === this.currentId)
-    if (!task) return false
+    if (!task || this.emergencyHeld) return false
+    if (!paused && !this.checkHandoffPage(task)) {
+      this.notifyQueuedTasks()
+      return false
+    }
+    if (task.revisionStatus) {
+      if (paused || !task.handoff || task.revisionStatus !== 'ready') return false
+      task.revisionStatus = undefined
+    }
     task.paused = paused
     this.notifyQueuedTasks()
     if (!paused && !this.running) {
@@ -479,6 +574,24 @@ export class AgentRuntime {
       this.scheduleQueuedSend()
     }
     return true
+  }
+
+  private checkHandoffPage(task: QueuedTaskEntry): boolean {
+    const handoff = task.handoff ?? task.handoffRecord?.detail
+    if (!handoff || !task.handoffUrl || !this.deps?.getTabUrl) return true
+    const current = this.deps.getTabUrl(handoff.tabId)
+    task.handoffBlocked = !current ? 'closed' : current !== task.handoffUrl ? 'changed' : undefined
+    return task.handoffBlocked === undefined
+  }
+
+  private async checkHandoffRecord(task: QueuedTaskEntry): Promise<boolean> {
+    if (!this.checkHandoffPage(task)) return false
+    const record = task.handoffRecord
+    if (!record?.identity) return true
+    const current = await this.deps?.getTabRecordIdentity?.(record.tabId).catch(() => undefined)
+    if (!this.checkHandoffPage(task)) return false
+    task.handoffBlocked = current !== record.identity ? 'changed' : undefined
+    return task.handoffBlocked === undefined
   }
 
   private notifyQueuedTasks(): void {
@@ -492,13 +605,20 @@ export class AgentRuntime {
   }
 
   private scheduleQueuedSend(): void {
-    if (this.autoSendTimer || this.running || this.stopRequested ||
-        !this.queued.some(task => task.sessionId === this.currentId && !task.paused)) return
+    const runnable = (task: QueuedTaskEntry): boolean => task.sessionId === this.currentId && !task.paused && !task.revisionStatus
+    if (this.autoSendTimer || this.running || this.stopRequested || this.emergencyHeld ||
+        !this.queued.some(runnable)) return
     this.autoSendTimer = setTimeout(() => {
       this.autoSendTimer = null
-      if (this.running || this.stopRequested) return
-      const index = this.queued.findIndex(task => task.sessionId === this.currentId && !task.paused)
+      if (this.running || this.stopRequested || this.emergencyHeld) return
+      const index = this.queued.findIndex(runnable)
       if (index < 0) return
+      if (!this.checkHandoffPage(this.queued[index])) {
+        this.queued[index].paused = true
+        this.notifyQueuedTasks()
+        this.scheduleQueuedSend()
+        return
+      }
       const [next] = this.queued.splice(index, 1)
       const restoreIfInterrupted = (): void => {
         if (next.started) this.queued.unshift({ ...next, paused: true })
@@ -536,17 +656,81 @@ export class AgentRuntime {
     }
   }
 
-  /** Emergency stop: abort the run and drop every queued send. */
+  /** Hold the queue in place and preserve the interrupted task for observation on resume. */
   abortForEmergency(): void {
+    if (this.emergencyHeld) return
+    this.emergencyHeld = true
     if (this.autoSendTimer) {
       clearTimeout(this.autoSendTimer)
       this.autoSendTimer = null
     }
-    this.stopRequested = true
-    this.queued.length = 0
-    this.notifyQueuedTasks()
-    this.abortCtl?.abort()
+    const task = this.activeTask
+    if (task && !this.abortCtl?.signal.aborted && !this.queued.some(entry => entry.id === task.id)) {
+      const uncertainWrite = task.uncertainWrite ?? (task.browserWrite?.maySubmit ? task.browserWrite : undefined)
+      const tabId = task.handoff?.tabId ?? uncertainWrite?.tabId ?? task.browserWrite?.tabId ?? this.deps?.getTaskTabId?.() ?? task.tabId
+      this.queued.unshift({ ...task, tabId, started: true,
+        uncertainWrite,
+        stoppedAt: { tool: task.lastTool, resultUnverified: Boolean(uncertainWrite || task.browserWrite?.pending) },
+        browserWrite: task.browserWrite ?? (tabId == null ? undefined : { tool: 'snapshot', tabId }) })
+    }
+    this.abortCtl?.abort(TASK_PAUSE_REASON)
     this.deps?.cancelTools?.()
+    this.notifyQueuedTasks()
+  }
+
+  continueAfterEmergency(): void {
+    const ready = this.queued.filter(task => task.revisionStatus === 'ready' && !task.handoff)
+    if (!this.emergencyHeld && ready.length === 0) return
+    this.emergencyHeld = false
+    for (const task of ready) {
+      task.revisionStatus = undefined
+      task.paused = false
+    }
+    this.stopRequested = false
+    this.notifyQueuedTasks()
+    this.scheduleQueuedSend()
+  }
+
+  async discussEmergencyChange(id: string, input: string): Promise<{ ok: boolean; reply?: string; error?: string }> {
+    const task = this.queued.find(entry => entry.id === id && entry.sessionId === this.currentId)
+    if (!task || (!this.emergencyHeld && !task.handoff && !task.revisionStatus) || task.revisionStatus === 'confirming') {
+      return { ok: false, error: '请选择一项等待继续或澄清的任务。' }
+    }
+    const cfg = this.getConfig()
+    let apiKey = cfg.apiKey
+    if (cfg.authType === 'import' && cfg.authSource) {
+      const credentials = resolveImportedKey(cfg.authSource, cfg.providerName)
+      if (!credentials.ok || !credentials.apiKey) return { ok: false, error: '无法读取当前模型的登录凭据。' }
+      apiKey = credentials.apiKey
+    }
+    task.revisionStatus = 'confirming'
+    this.notifyQueuedTasks()
+    const messages: ChatMessage[] = [
+      { role: 'system', content: '你正在与用户澄清暂停中的浏览器任务。只讨论要求，不执行。返回单个 JSON 对象，包含 confirmed（布尔值）、requirements（完整的最新任务要求，保留未更改的限制）、readOnly（布尔值，用户要求只读或禁止任何修改时为真）及 reply（面向用户的确认或追问）。有歧义时 confirmed 为 false。' },
+      { role: 'user', content: `原任务：${task.text}\n已确认的改动：${task.revision?.requirements ?? '无'}` },
+      ...(task.revisionHistory ?? []),
+      { role: 'user', content: input }
+    ]
+    try {
+      const result = await this.chatFn({ ...cfg, apiKey, messages, tools: [], signal: AbortSignal.timeout(60000) })
+      const response = parseToolArguments(result.text)
+      const data = response.ok ? response.value : undefined
+      if (result.toolCalls.length || typeof data?.confirmed !== 'boolean' || typeof data.reply !== 'string' || !data.reply.trim() ||
+          (data.confirmed && (typeof data.requirements !== 'string' || !data.requirements.trim() || typeof data.readOnly !== 'boolean'))) {
+        return { ok: false, error: '模型未能确认要求，请重新描述任务限制。' }
+      }
+      task.revisionHistory = [...messages.slice(2), { role: 'assistant' as const, content: data.reply }].slice(-10)
+      if (data.confirmed) {
+        task.revision = { requirements: String(data.requirements), readOnly: data.readOnly === true }
+        task.revisionStatus = 'ready'
+      }
+      return { ok: true, reply: data.reply }
+    } catch (error) {
+      return { ok: false, error: describeLlmError(error, 60000) }
+    } finally {
+      if (task.revisionStatus === 'confirming') task.revisionStatus = 'needs-detail'
+      this.notifyQueuedTasks()
+    }
   }
 
   /**
@@ -596,7 +780,7 @@ export class AgentRuntime {
     for (const text of this.annotationContext.splice(0)) this.messages.push({ role: 'user', content: text })
   }
 
-  private emit(ev: AgentUiEvent): void {
+  private emit(ev: AgentUiEvent | Omit<AgentTaskReportEvent, 'id' | 'sessionID' | 'messageID' | 'ts'>): void {
     this.pushUiEvent({
       ...ev,
       sessionID: 'builtin',
@@ -614,7 +798,7 @@ export class AgentRuntime {
     const pid = full.partID as string | undefined
     const kind = full.kind as string | undefined
     let replaced = false
-    if (pid && (kind === 'text' || kind === 'tool')) {
+    if (pid && (kind === 'text' || kind === 'tool' || kind === 'task-report')) {
       for (let i = this.uiLog.length - 1; i >= 0; i--) {
         const e = this.uiLog[i] as { kind?: string; partID?: string }
         if (e.kind === kind && e.partID === pid) {
@@ -684,6 +868,7 @@ export class AgentRuntime {
     text: string,
     opts?: { fromQueue?: boolean; tabId?: number; interrupt?: boolean; task?: QueuedTaskEntry }
   ): Promise<{ ok: boolean; error?: string }> {
+    if (this.emergencyHeld) return { ok: false, error: 'AI 已急停，请点击「继续任务」' }
     const tabId = opts?.tabId ?? this.deps?.getActiveTabId?.() ?? undefined
     if (opts?.interrupt && this.running) {
       const done = this.activeDone
@@ -733,6 +918,28 @@ export class AgentRuntime {
     this.stopRequested = false
     this.activeTask = opts?.task ?? { id: `run${++this.seq}`, text, tabId, sessionId: this.currentId, paused: false }
     const task = this.activeTask
+    let ownedSubmissionId: string | undefined
+    let pendingSubmissionId: string | undefined
+    let possibleSubmissionTab: number | undefined
+    let observedAfterPossibleSubmission = false
+    try {
+      pendingSubmissionId = this.submissionGuards?.get(task.sessionId)
+      task.restoredSubmissionGuard = pendingSubmissionId ? true : undefined
+    } catch {
+      task.restoredSubmissionGuard = true
+    }
+    if (task.restoredSubmissionGuard) this.patchIncompleteToolCalls('（提交结果待核实，请检查原记录）')
+    const evidence = task.evidence ??= { checks: [], observations: 0, omitted: 0, tabs: new Set() }
+    const recordCheck = (tool: string, tabId: number | undefined, result: AgentTaskCheck['result']): AgentTaskCheck => {
+      const check = { tool, ...(tabId != null ? { tabId } : {}), result }
+      if (evidence.checks.length === 40) {
+        evidence.checks.shift()
+        evidence.omitted++
+      }
+      evidence.checks.push(check)
+      if (tabId != null) evidence.tabs.add(tabId)
+      return check
+    }
     let resumedWrite = task.browserWrite
     const handoff = task.handoff
     task.handoff = undefined
@@ -775,25 +982,41 @@ export class AgentRuntime {
     if (this.messages[0]?.role === 'system') {
       this.messages[0] = { role: 'system', content: buildSystemPrompt() }
     }
+    const taskText = task.revision?.requirements ?? text
     this.messages.push({
       role: 'user',
-      content: handoff
-        ? `我已交回任务：\n${text}\n请先重新观察标签页 ${handoff.tabId}，核对我是否完成了这一步：${handoff.step}\n核对后从下一步继续。`
+      content: (handoff
+        ? `我已交回任务：\n${taskText}\n请先重新观察标签页 ${handoff.tabId}，核对我是否完成了这一步：${handoff.step}\n核对后从下一步继续。`
         : opts?.task?.started
-        ? `我已恢复这个任务：\n${text}\n请先重新观察页面并核对上一步结果。已发出的操作可能已经生效，确认结果后再继续，避免重复执行。`
-        : text
+        ? `我已恢复这个任务：\n${taskText}\n请先重新观察页面并核对上一步结果。已发出的操作可能已经生效，确认结果后再继续，避免重复执行。`
+        : taskText) + (task.uncertainWrite || task.restoredSubmissionGuard
+        ? '\n上一次提交结果仍未知。请先确认原记录，再重开它核对已保存的数据。本轮只做核对，禁止再次执行写入或提交。' : '')
     })
     if (echo) {
       this.emit({ kind: 'text', role: 'user', partID: `u${++this.seq}`, text, done: true })
     }
+    // Make the conversation available on restart even if its first action is interrupted.
+    const savedForRecovery = !this.submissionGuards || this.persistNow()
     let sessionError = false
+    let proposed = false
     try {
-      const tools = buildOpenAiTools(this.deps?.isToolAvailable)
+      const verifyHandoff = async (): Promise<void> => {
+        if (!task.handoffRecord && !handoff) return
+        if (await this.awaitWithAbort(this.checkHandoffRecord(task), ctl.signal)) return
+        task.handoff = task.handoffRecord?.detail ?? handoff
+        this.setTaskPaused(task.id, true)
+        throw new AbortedOperationError()
+      }
+      if (task.handoffRecord || handoff) await verifyHandoff()
+      const allowedRead = (name: string): boolean => OBSERVATION_TOOLS.has(name) || RESUME_DISCOVERY_TOOLS.has(name)
+      const tools = buildOpenAiTools(name => (!task.revision?.readOnly || allowedRead(name)) && (this.deps?.isToolAvailable?.(name) ?? true))
       const MAX_STEPS = 60
       const extraRounds = Math.max(0, Math.min(5, Math.floor(this.getAutoContinueRounds?.() ?? 0)))
       let parseFailures = 0
       let reachedStepLimit = false
       let round = 0
+      const visionEnabled = cfg.protocol === 'openai-responses' && cfg.imageInput === true
+      let nextImage: { message: ChatMessage; image: NonNullable<ChatMessage['toolImage']> } | undefined
       // Outer rounds: one normal run plus up to `extraRounds` auto-continues
       // after the per-run step cap. Each round re-arms the watchdog.
       roundLoop: for (;;) {
@@ -805,12 +1028,14 @@ export class AgentRuntime {
         this.flushAnnotationContext()
         const partID = `a${++this.seq}`
         let acc = ''
+        const attachment = nextImage
+        nextImage = undefined
         const { text: assistantText, toolCalls } = await this.chatFn({
           protocol: cfg.protocol,
           baseUrl: cfg.baseUrl,
           apiKey,
           model: cfg.model,
-          messages: this.messages,
+          messages: modelContext(this.messages, attachment),
           tools,
           signal: ctl.signal,
           idleTimeoutMs,
@@ -830,6 +1055,7 @@ export class AgentRuntime {
         if (acc) this.emit({ kind: 'text', role: 'assistant', partID, text: stripThink(acc), done: true })
 
         if (toolCalls.length === 0) {
+          proposed = Boolean(stripThink(assistantText || '').trim())
           if (!assistantText || !assistantText.trim()) {
             // the model ended the turn with neither text nor tool calls —
             // surface it instead of silently stopping (looks like a hang)
@@ -893,21 +1119,43 @@ export class AgentRuntime {
           })
           let resultText = ''
           let isErr = false
+          let toolImage: ChatMessage['toolImage']
+          let observationScope: string | undefined
+          let dispatchedWrite: BrowserWrite | undefined
           try {
             const name = call.function.name
+            task.lastTool = name
+            if (task.handoffRecord || handoff) await verifyHandoff()
             const observation = OBSERVATION_TOOLS.has(name)
             const requestedTab = typeof args.tabId === 'number' ? args.tabId : undefined
-            if (resumedWrite && !observation && !RESUME_DISCOVERY_TOOLS.has(name)) {
+            const readOnly = allowedRead(name) && !(name === 'get_console' && args.clear === true)
+            if ((task.uncertainWrite || task.restoredSubmissionGuard) && !readOnly &&
+                !['navigate', 'request_human_step'].includes(name)) {
+              resultText = '提交结果仍待核实。可以重开原记录并读取已保存的数据，本轮不能再次写入或提交。'
+              isErr = true
+            } else if (task.handoffRecord && !readOnly && name !== 'request_human_step' &&
+                (!task.handoffRecord.identity || !HANDOFF_RECORD_ACTIONS.has(name) || args.frame != null)) {
+              resultText = '须在原业务记录上继续。当前无法核验此操作的目标，请用户核对原记录并处理这一步。'
+              isErr = true
+            } else if (task.revision?.readOnly && !allowedRead(name)) {
+              resultText = '这项任务已设为只读。该操作已拦截。'
+              isErr = true
+            } else if (resumedWrite && !observation && !RESUME_DISCOVERY_TOOLS.has(name)) {
               resultText = '上一步结果待确认。恢复后请先读取任务页面，再决定是否继续修改或提交。'
               isErr = true
             } else if (name === 'request_human_step') {
               const request = humanStepInput.safeParse(args)
               const taskTab = this.deps?.getTaskTabId?.() ?? tabId
-              if (!request.success || taskTab == null) {
+              const targetUrl = taskTab == null ? undefined : this.deps?.getTabUrl?.(taskTab)
+              if (!request.success || taskTab == null || (this.deps?.getTabUrl && !targetUrl)) {
                 resultText = '需要有效的任务标签页，并说明已完成的工作和要人工完成的一步。'
                 isErr = true
               } else {
+                const identity = task.handoffRecord ? task.handoffRecord.identity
+                  : await this.awaitWithAbort(this.deps?.getTabRecordIdentity?.(taskTab).catch(() => undefined) ?? Promise.resolve(undefined), ctl.signal)
                 task.handoff = { ...request.data, tabId: taskTab }
+                task.handoffUrl = targetUrl
+                task.handoffRecord = { tabId: taskTab, identity, detail: task.handoff }
                 if (task.browserWrite?.tabId !== taskTab) task.browserWrite = { tool: name, tabId: taskTab }
                 resultText = `已暂停当前任务，等待用户操作标签页 ${taskTab} 并交回。\n已完成：${request.data.completed}\n请用户完成：${request.data.step}${request.data.uncertain ? `\n待核对：${request.data.uncertain}` : ''}`
               }
@@ -928,14 +1176,41 @@ export class AgentRuntime {
                   clearTimeout(timer)
                 }
               }
-              const recoveryTab = name === 'list_tabs' ? undefined : resumedWrite?.tabId
+              const recoveryTab = name === 'list_tabs' ? undefined : task.handoffRecord?.tabId ?? resumedWrite?.tabId ?? task.uncertainWrite?.tabId
               if (recoveryTab != null && requestedTab != null && requestedTab !== recoveryTab) {
                 throw new Error(`上一步结果待确认。请先读取执行该操作的标签页 ${recoveryTab}。`)
               }
-              const input = recoveryTab == null ? args : { ...args, tabId: recoveryTab }
-              const pending = this.executeTool(name, input, ctl.signal, recoveryTab == null ? undefined : { strictTab: true })
+              const scopedInput = recoveryTab == null ? args : { ...args, tabId: recoveryTab }
+              const input = name === 'get_html' ? {
+                ...scopedInput, maxChars: Math.min(Number(args.maxChars) || DEFAULT_HTML_CHARS, TOOL_RESULT_LIMIT - 256)
+              } : scopedInput
+              const toolTab = name === 'new_tab' ? undefined : recoveryTab ?? requestedTab ?? this.deps?.getTaskTabId?.() ?? tabId
+              if (toolTab != null) task.tabId = toolTab
+              this.notifyQueuedTasks()
+              const writeCheck = BROWSER_WRITES.has(name) ? recordCheck(name, toolTab, 'unverified') : undefined
+              const modelImage = visionEnabled && name === 'screenshot'
+              const verifyRecord = task.handoffRecord && !readOnly ? verifyHandoff : undefined
+              const options = modelImage || recoveryTab != null ? { strictTab: true,
+                ...(modelImage ? { forwardScreenshotPixels: true } : {}), ...(verifyRecord ? { verifyRecord } : {}) } : undefined
+              const potentialSubmission = maySubmit(name, args)
+              if (potentialSubmission) {
+                if (this.submissionGuards && !ownedSubmissionId) {
+                  try {
+                    if (!savedForRecovery) throw new Error('会话尚未保存')
+                    ownedSubmissionId = pendingSubmissionId = this.submissionGuards.set(task.sessionId)
+                  } catch {
+                    task.restoredSubmissionGuard = true
+                    this.notifyQueuedTasks()
+                    throw new Error('无法建立提交恢复保护。已停止此操作，请核实是否有未确认的提交。')
+                  }
+                }
+                possibleSubmissionTab = toolTab
+                observedAfterPossibleSubmission = false
+              }
+              const pending = this.executeTool(name, input, ctl.signal, options)
               if (BROWSER_WRITES.has(name)) {
-                const write: BrowserWrite = { tool: name, tabId: this.deps?.getTaskTabId?.() ?? requestedTab ?? tabId, pending }
+                const write: BrowserWrite = { tool: name, tabId: toolTab, pending, maySubmit: potentialSubmission }
+                dispatchedWrite = write
                 task.browserWrite = write
                 void pending.then(result => {
                   write.pending = undefined
@@ -948,7 +1223,50 @@ export class AgentRuntime {
               const res = await this.awaitWithAbort(pending, ctl.signal)
               resultText = extractResultText(res)
               isErr = !!res.isError
+              if (!isErr && toolTab != null && REPEATABLE_READS.has(name) &&
+                  resultText.length >= 400 && resultText.length <= TOOL_RESULT_LIMIT) {
+                const scopeArgs = Object.entries(input).filter(([key]) => key !== 'tabId').sort(([a], [b]) => a.localeCompare(b))
+                observationScope = JSON.stringify([name, toolTab, scopeArgs])
+              }
+              const image = modelImage && !isErr ? res.content.find(item => item.type === 'image' && item.mimeType === 'image/png') : undefined
+              if (image?.type === 'image' && image.data.length <= 4 * 1024 * 1024) {
+                toolImage = { mimeType: 'image/png', data: image.data }
+                resultText = extractResultText(res, true)
+              }
+              if (writeCheck) {
+                const receipt = parseToolArguments(resultText)
+                if (dispatchedWrite?.maySubmit && ((isErr && OUTCOME_UNKNOWN.test(resultText)) ||
+                    (receipt.ok && receipt.value.performed === true && receipt.value.cancelled === true))) {
+                  task.uncertainWrite ??= dispatchedWrite
+                  writeCheck.result = 'submission-unverified'
+                  this.notifyQueuedTasks()
+                } else if (isErr) writeCheck.result = 'error'
+                else if (receipt.ok) {
+                  if (name === 'new_tab' && typeof receipt.value.tabId === 'number') {
+                    writeCheck.tabId = receipt.value.tabId
+                    evidence.tabs.add(receipt.value.tabId)
+                  }
+                  if (name === 'type' && receipt.value.filled === true && receipt.value.readBackVerified === true) {
+                    writeCheck.result = 'field-verified'
+                    if (receipt.value.submitted === true) {
+                      task.uncertainWrite ??= dispatchedWrite
+                      recordCheck(name, toolTab, 'submission-unverified')
+                      this.notifyQueuedTasks()
+                    }
+                  }
+                }
+              } else if (!isErr && (observation || (name === 'screenshot' && res.content.some(item => item.type === 'image')))) {
+                evidence.observations++
+                if (toolTab != null) evidence.tabs.add(toolTab)
+                if (name === 'read_value' && typeof args.expected === 'string') {
+                  const receipt = parseToolArguments(resultText)
+                  if (receipt.ok && typeof receipt.value.matchedExpected === 'boolean') {
+                    recordCheck(name, toolTab, receipt.value.matchedExpected ? 'field-verified' : 'value-mismatch')
+                  }
+                }
+              }
               if (!isErr && observation && task.browserWrite) {
+                if (ownedSubmissionId && possibleSubmissionTab === toolTab) observedAfterPossibleSubmission = true
                 const observedTab = this.deps?.getTaskTabId?.() ?? recoveryTab ?? requestedTab ?? tabId
                 if (task.browserWrite.tabId == null || observedTab === task.browserWrite.tabId) {
                   if (resumedWrite) recoveryObserved = true
@@ -980,6 +1298,11 @@ export class AgentRuntime {
             }
             resultText = `工具执行失败: ${(e as Error)?.message ?? String(e)}`
             isErr = true
+            if (dispatchedWrite?.maySubmit && OUTCOME_UNKNOWN.test(resultText)) {
+              task.uncertainWrite ??= dispatchedWrite
+              recordCheck(dispatchedWrite.tool, dispatchedWrite.tabId, 'submission-unverified')
+              this.notifyQueuedTasks()
+            }
           }
           this.emit({
             kind: 'tool',
@@ -990,11 +1313,14 @@ export class AgentRuntime {
             input: args,
             output: truncateWithMarker(resultText, 2000)
           })
-          this.messages.push({
+          const toolMessage: AgentHistoryMessage = {
             role: 'tool',
             tool_call_id: call.id,
-            content: truncateWithMarker(resultText, 30000)
-          })
+            content: truncateWithMarker(resultText, TOOL_RESULT_LIMIT),
+            ...(!isErr && observationScope ? { observationScope } : {})
+          }
+          this.messages.push(toolMessage)
+          if (toolImage) nextImage = { message: toolMessage, image: toolImage }
           if (!isErr && call.function.name === 'request_human_step' && task.handoff &&
               this.setTaskPaused(task.id, true)) {
             throw new AbortedOperationError()
@@ -1063,6 +1389,24 @@ export class AgentRuntime {
       }
     } finally {
       clearTimeout(watchdog)
+      if (ownedSubmissionId && !task.uncertainWrite && !sessionError &&
+          ((proposed && !ctl.signal.aborted) || (task.handoff && observedAfterPossibleSubmission))) {
+        try {
+          if (this.submissionGuards?.clear(task.sessionId, ownedSubmissionId)) pendingSubmissionId = undefined
+        } catch {
+          // Leave the protection in place if the marker cannot be cleared.
+          task.restoredSubmissionGuard = true
+        }
+      }
+      if (evidence.checks.length || evidence.observations || pendingSubmissionId) {
+        this.emit({
+          kind: 'task-report', partID: `report-${task.id}`,
+          state: sessionError ? 'failed' : ctl.signal.aborted ? 'stopped' : proposed ? 'proposed' : 'incomplete',
+          checks: evidence.checks.map(check => ({ ...check })), observations: evidence.observations,
+          tabs: [...evidence.tabs], omitted: evidence.omitted,
+          ...(pendingSubmissionId ? { pendingSubmissionId } : {})
+        })
+      }
       this.flushAnnotationContext()
       this.running = false
       this.abortCtl = null
@@ -1076,7 +1420,9 @@ export class AgentRuntime {
       // clears the busy state); an extra idle would mask the error
       if (!sessionError) this.emit({ kind: 'session', status: 'idle' })
       this.persistNow()
-      if (this.stopRequested) {
+      if (this.emergencyHeld) {
+        this.notifyQueuedTasks()
+      } else if (this.stopRequested) {
         // a stopped run never auto-resends, including messages queued in the
         // small window between abort() and this finally
         this.discardUnpausedQueuedTasks()

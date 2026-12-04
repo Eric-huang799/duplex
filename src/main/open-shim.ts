@@ -39,10 +39,13 @@ const endpointFile=process.env.DUPLEX_DATA_DIR
   try{
     const ep=JSON.parse(fs.readFileSync(endpointFile,'utf8'))
     const ac=new AbortController()
-    const timer=setTimeout(()=>ac.abort(),3000)
+    const timer=setTimeout(()=>ac.abort(),150000)
     // MUST await: process.exit() on the next tick would kill the request before
     // the socket is even connected (FB-001 silently did nothing).
-    await fetch('http://127.0.0.1:'+ep.port+'/api/open',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+ep.token},body:JSON.stringify({url}),signal:ac.signal})
+    const source=process.env.DUPLEX_PANEL_AGENT
+    const headers={'content-type':'application/json',authorization:'Bearer '+ep.token}
+    if(['codex','claude','gemini','qwen'].includes(source)) headers['duplex-caller-id']='panel-agent:'+source+':'+require('crypto').randomUUID()
+    await fetch('http://127.0.0.1:'+ep.port+'/api/open',{method:'POST',headers,body:JSON.stringify({url}),signal:ac.signal})
     clearTimeout(timer)
   }catch(e){}
   process.exit(0)

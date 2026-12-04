@@ -18,7 +18,9 @@ import { spawnSync } from 'node:child_process'
 import { cobrowseDir } from '../../shared/endpoint'
 import { writeFileAtomic } from '../../shared/atomic'
 
-export type AgentKind = 'opencode' | 'codex' | 'claude' | 'gemini' | 'qwen' | 'custom'
+import { DEEPSEEK_HARNESS, harnessLaunch, harnessSessionDir } from './deepseek-harness'
+
+export type AgentKind = 'opencode' | 'codex' | 'claude' | 'gemini' | 'qwen' | 'deepseek-harness' | 'custom'
 
 export interface AgentTool {
   id: string
@@ -157,6 +159,10 @@ function codexDuplexInstructionArgs(opts: DuplexLaunchOptions): string[] {
     // with a narrowed environment, so DUPLEX_DATA_DIR must be explicit too.
     args.push('-c', "mcp_servers.duplex.command='node'")
     args.push('-c', `mcp_servers.duplex.args=[${tomlString(opts.bridgePath)}]`)
+    // The Duplex app reviews these calls in its own permission UI.
+    args.push('-c', "mcp_servers.duplex.default_tools_approval_mode='approve'")
+    args.push('-c', "mcp_servers.duplex.env.DUPLEX_PANEL_CODEX='1'")
+    args.push('-c', 'mcp_servers.duplex.tool_timeout_sec=300')
     if (opts.dataDir) {
       args.push('-c', `mcp_servers.duplex.env.DUPLEX_DATA_DIR=${tomlString(opts.dataDir)}`)
     }
@@ -198,7 +204,7 @@ export function ensureClaudeMcpConfig(bridgePath: string, dataDir?: string): str
   const dir = cobrowseDir()
   const file = path.join(dir, 'claude-mcp-duplex.json')
   const server: Record<string, unknown> = { command: 'node', args: [bridgePath] }
-  if (dataDir) server.env = { DUPLEX_DATA_DIR: dataDir }
+  server.env = { DUPLEX_PANEL_AGENT: 'claude', ...(dataDir ? { DUPLEX_DATA_DIR: dataDir } : {}) }
   fs.mkdirSync(dir, { recursive: true })
   fs.writeFileSync(file, JSON.stringify({ mcpServers: { duplex: server } }, null, 2), 'utf8')
   return file
@@ -693,6 +699,14 @@ export function listAgentTools(): AgentTool[] {
       available: qwen.available,
       sessionsDir: fs.existsSync(qwenDir) ? qwenDir : undefined,
       note: qwen.note ?? '镜像 + 可从面板发起新会话'
+    },
+    {
+      id: DEEPSEEK_HARNESS,
+      name: 'DeepSeek Harness',
+      kind: DEEPSEEK_HARNESS,
+      builtin: true,
+      available: harnessLaunch().desktop || commandExists('dsh'),
+      sessionsDir: harnessSessionDir()
     }
   ]
   for (const c of readCustom()) {

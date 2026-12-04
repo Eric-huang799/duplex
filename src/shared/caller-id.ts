@@ -14,6 +14,8 @@ import crypto from 'node:crypto'
  * 只输出 ASCII 标识符，与 HTTP 头 `duplex-caller-id` 的校验规则一致（1–128 字符）。
  */
 export const CALLER_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
+export const PANEL_CODEX_CALLER_PREFIX = 'panel-codex:'
+export const PANEL_AGENT_CALLER_PREFIX = 'panel-agent:'
 
 export interface CallerIdInput {
   env?: NodeJS.ProcessEnv
