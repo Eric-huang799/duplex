@@ -116,7 +116,11 @@ export function SettingsPanel({ section, onSection }: { section: SettingsSection
     setNote('')
     try {
       const result = await action()
-      if (result.ok) setBackground(result.background)
+      if (result.ok) {
+        setBackground(result.background)
+        // 起始页与设置页同处一个渲染进程：广播一次，已打开的起始页立即换背景。
+        window.dispatchEvent(new Event('duplex:start-background-changed'))
+      }
       else if (!result.canceled) setNote(result.error ?? t('settings.saveFailed'))
     } catch {
       setNote(t('settings.saveFailed'))

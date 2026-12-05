@@ -25,7 +25,8 @@ export function readStartPageBackground(): StartPageBackground {
     const custom = typeof image?.name === 'string' && typeof image.src === 'string' && image.src.startsWith(jpegPrefix)
       ? { name: sanitizeAssetName(image.name), src: image.src }
       : undefined
-    const mode = stored?.mode === 'default' || (stored?.mode === 'custom' && custom)
+    // 'none' 是用户的显式选择，必须原样保留；只有无法识别的值才回落到默认插图。
+    const mode = stored?.mode === 'none' || stored?.mode === 'default' || (stored?.mode === 'custom' && custom)
       ? stored.mode
       : DEFAULT_START_PAGE_BACKGROUND_MODE
     return { mode, ...(custom ? { custom } : {}) }

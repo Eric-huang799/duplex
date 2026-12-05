@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { CODEX_BROWSER_PERMISSION_LEVELS, isCodexBrowserPermissionLevel,
   type BrowserPermissionProfile, type CodexBrowserPermissionLevel } from '../../../shared/codex-browser-permissions'
 import { useI18n } from '../i18n'
@@ -11,6 +11,17 @@ export function PanelWorkspace({ profile, children }: { profile: BrowserPermissi
   const [saving, setSaving] = useState(false)
   const [pendingDangerous, setPendingDangerous] = useState(false)
   const [error, setError] = useState<'ext.saveFailed' | 'ext.dangerousNotEnabled' | null>(null)
+  const selectRef = useRef<HTMLSelectElement | null>(null)
+  const confirmRef = useRef<HTMLButtonElement | null>(null)
+
+  // 二次确认是行内块而不是模态框：出现时把焦点移到确认按钮，取消则还给下拉。
+  useEffect(() => {
+    if (pendingDangerous) confirmRef.current?.focus()
+  }, [pendingDangerous])
+  const cancelDangerous = (): void => {
+    setPendingDangerous(false)
+    selectRef.current?.focus()
+  }
 
   useEffect(() => {
     let active = true
@@ -55,7 +66,7 @@ export function PanelWorkspace({ profile, children }: { profile: BrowserPermissi
           title={t(profile === 'external' ? 'ext.permissionSharedScope' : profile === 'builtin' ? 'ext.browserPermission' : 'ext.permissionManagedScope')}>
           {t('ext.browserPermission')}
         </label>
-        <select id={`${profile}-browser-permission`} className="model-select"
+        <select ref={selectRef} id={`${profile}-browser-permission`} className="model-select"
           aria-describedby={hintId} value={pendingDangerous ? 'dangerous' : (level ?? 'minimal')}
           disabled={level === null || saving}
           onChange={event => {
@@ -71,14 +82,15 @@ export function PanelWorkspace({ profile, children }: { profile: BrowserPermissi
           {CODEX_BROWSER_PERMISSION_LEVELS.map(value =>
             <option key={value} value={value}>{t(`ext.browserPermission.${value}`)}</option>)}
         </select>
-        {pendingDangerous && <div className="ws-dangerous-confirm" role="alertdialog"
-          aria-label={t('ext.browserPermission.dangerous')}>
-          <p>{t('ext.browserPermission.dangerous.hint')}</p>
+        {pendingDangerous && <div className="ws-dangerous-confirm" role="group"
+          aria-label={t('ext.browserPermission.dangerous')}
+          onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); cancelDangerous() } }}>
+          <p role="alert">{t('ext.browserPermission.dangerous.hint')}</p>
           <div className="ws-dangerous-confirm__actions">
-            <button type="button" className="send-btn" disabled={saving}
+            <button ref={confirmRef} type="button" className="send-btn" disabled={saving}
               onClick={() => void applyLevel('dangerous')}>{t('ext.dangerousConfirmButton')}</button>
             <button type="button" className="ws-btn" disabled={saving}
-              onClick={() => setPendingDangerous(false)}>{t('common.cancel')}</button>
+              onClick={cancelDangerous}>{t('common.cancel')}</button>
           </div>
         </div>}
         <small id={hintId} className={`ws-permission-hint${level === 'dangerous' ? ' ws-permission-dangerous' : ''}`}

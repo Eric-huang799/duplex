@@ -612,7 +612,7 @@ new MutationObserver(records => {
     const theme = (await panel('window.cobrowse.getTheme()')).theme
     try {
       await until(() => panel("Boolean(document.querySelector('#settings-start-background select:not([disabled])'))"))
-      assert.equal(await panel("document.querySelector('#settings-start-background select').value"), 'none')
+      assert.equal(await panel("document.querySelector('#settings-start-background select').value"), 'default')
       await command('next-open-path', undefined, source)
       await panel("document.querySelector('#settings-start-background button').click(); true")
       await until(() => panel("Boolean(document.querySelector('#settings-start-background img[src^=\"data:image/jpeg\"]'))"))

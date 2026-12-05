@@ -50,11 +50,24 @@ export function StartPage({
 
   useEffect(() => {
     let active = true
-    void window.cobrowse.startBackgroundGet().catch((): StartPageBackground => ({ mode: DEFAULT_START_PAGE_BACKGROUND_MODE })).then(value => {
-      if (active) setBackground(value)
-    })
-    return () => { active = false }
+    const load = (): void => {
+      void window.cobrowse.startBackgroundGet().catch((): StartPageBackground => ({ mode: DEFAULT_START_PAGE_BACKGROUND_MODE })).then(value => {
+        if (active) setBackground(value)
+      })
+    }
+    load()
+    const refresh = (): void => load()
+    window.addEventListener('duplex:start-background-changed', refresh)
+    return () => {
+      active = false
+      window.removeEventListener('duplex:start-background-changed', refresh)
+    }
   }, [])
+
+  // 切换背景（含自定义图加载失败后改回默认）时清除失败态，否则默认插图会被永久隐藏。
+  useEffect(() => {
+    setBgFailed(false)
+  }, [background?.mode, background?.custom?.src])
 
   useEffect(() => {
     void window.cobrowse.searchEngineGet().then((s) => {
@@ -229,14 +242,16 @@ export function StartPage({
     weekday: 'long'
   })
 
+  const backgroundMode = background?.mode ?? DEFAULT_START_PAGE_BACKGROUND_MODE
+
   return (
-    <div className="startpage" data-background={background?.mode}>
-      {!bgFailed && background?.mode === 'custom' && background.custom && (
+    <div className="startpage" data-background={backgroundMode}>
+      {!bgFailed && backgroundMode === 'custom' && background?.custom && (
         <div className="start-bg start-bg-custom">
           <img src={background.custom.src} alt="" draggable={false} onError={() => setBgFailed(true)} />
         </div>
       )}
-      {!bgFailed && background?.mode === 'default' && (
+      {!bgFailed && backgroundMode === 'default' && (
         <>
           <picture className="start-bg start-bg-sharp">
             <source media="(prefers-color-scheme: dark)" srcSet="./start-bg-dark.jpg" />
