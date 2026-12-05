@@ -12,9 +12,9 @@
   max-width: min(760px, calc(100vw - 32px));
   padding: 8px 12px;
   border-radius: 10px;
-  background: var(--surface-raised, #232a36);
+  background: var(--bg-elev);
   color: var(--text-strong, #f2f4f8);
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  border: 1px solid var(--line);
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
   font-size: 12.5px;
 }
@@ -23,13 +23,13 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #4a9eff;
+  background: var(--accent);
   flex: 0 0 auto;
 }
 
 /* 高危类别（摄像头/麦克风、屏幕共享、设备…）给一个更醒目的标记 */
 .perm-bar-dot.warn {
-  background: #ff9f43;
+  background: var(--busy);
 }
 
 .perm-bar-text {
@@ -56,16 +56,16 @@
   cursor: pointer;
   padding: 4px 10px;
   border-radius: 7px;
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.16));
+  border: 1px solid var(--line);
   background: transparent;
   color: inherit;
   font-size: 12px;
 }
 
 .perm-btn.primary {
-  background: #4a9eff;
-  border-color: #4a9eff;
-  color: #08131f;
+  background: var(--btn-primary);
+  border-color: var(--btn-primary);
+  color: var(--btn-primary-text);
   font-weight: 600;
 }
 

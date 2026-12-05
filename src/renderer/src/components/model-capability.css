@@ -12,16 +12,16 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #4ac97e;
+  background: var(--ok);
   flex: 0 0 auto;
 }
 
 .model-cap.bad {
-  color: #ff9f43;
+  color: var(--busy);
 }
 
 .model-cap.bad .model-cap-dot {
-  background: #ff9f43;
+  background: var(--busy);
 }
 
 .model-cap-ctx {

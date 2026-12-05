@@ -179,7 +179,7 @@ body {
 .agent-task-list__handoff dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 8px; margin: 6px 0; }
 .agent-task-list__handoff dt { font-weight: 600; }
 .agent-task-list__handoff dd { margin: 0; overflow-wrap: anywhere; }
-.agent-task-report { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-block: 6px; }
+.agent-task-report { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-block: 6px; }
 .agent-task-report summary { cursor: pointer; font-weight: 600; }
 .agent-task-report ul { padding-inline-start: 18px; }
 .agent-task-report button { margin-top: 8px; }
@@ -429,7 +429,7 @@ body {
 }
 .urlbar { padding-right: 92px; }
 .bookmark-button { color: var(--text-dim); font-size: 19px; }
-.bookmark-button.is-bookmarked { color: #e6b84e; }
+.bookmark-button.is-bookmarked { color: var(--accent-warm); }
 .tools-trigger { font-weight: 700; letter-spacing: 1px; }
 .ai-toggle { width: 36px; color: var(--accent); font-size: 11px; font-weight: 700; }
 .ai-toggle.working { box-shadow: inset 0 -2px var(--accent); }
@@ -781,7 +781,7 @@ body {
   font-size: 27px;
   font-weight: 600;
   letter-spacing: 1.5px;
-  background: linear-gradient(92deg, var(--accent) 0%, #7ee0c3 100%);
+  background: linear-gradient(92deg, var(--accent) 0%, var(--accent-warm) 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -812,7 +812,7 @@ body {
 .start-search:focus-within {
   border-color: var(--accent-border);
   background: var(--start-search-bg-focus);
-  box-shadow: 0 18px 60px rgba(20, 60, 110, 0.38), 0 0 26px rgba(77, 163, 255, 0.13);
+  box-shadow: var(--start-shadow), 0 0 0 3px var(--accent-soft);
 }
 
 .start-search-icon {
@@ -861,7 +861,7 @@ body {
   inset: -55% -30%;
   pointer-events: none;
   opacity: 0.32;
-  background: linear-gradient(112deg, transparent 38%, rgba(125, 190, 255, 0.065) 49%, rgba(255, 226, 193, 0.075) 51%, transparent 63%);
+  background: linear-gradient(112deg, transparent 38%, rgba(255, 255, 255, 0.05) 49%, rgba(255, 226, 193, 0.075) 51%, transparent 63%);
   transform: translate3d(-18%, 0, 0) rotate(-4deg);
   animation: wallpaper-light-pass 32s ease-in-out infinite alternate;
 }
@@ -883,7 +883,7 @@ body {
 
 .start-shortcuts { display: flex; justify-content: center; gap: 10px; width: min(670px, 86vw); margin-top: 4px; flex-wrap: wrap; position: relative; z-index: 10; }
 .shortcut { position: relative; animation: shortcut-arrive 380ms cubic-bezier(0.2, 0.72, 0.25, 1) both; }
-.shortcut-main { width: 96px; display: flex; flex-direction: column; align-items: center; gap: 7px; padding: 10px 6px; border: 1px solid transparent; border-radius: 12px; background: rgba(20, 26, 34, .25); color: var(--text-dim); font: inherit; cursor: pointer; transition: transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1), border-color 180ms ease, background 180ms ease, color 180ms ease; }
+.shortcut-main { width: 96px; display: flex; flex-direction: column; align-items: center; gap: 7px; padding: 10px 6px; border: 1px solid transparent; border-radius: 12px; background: var(--bg-btn); color: var(--text-dim); font: inherit; cursor: pointer; transition: transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1), border-color 180ms ease, background 180ms ease, color 180ms ease; }
 .shortcut:hover .shortcut-main { border-color: var(--line); background: var(--bg-btn-hover); color: var(--text-strong); transform: translateY(-3px) scale(1.06); }
 .shortcut:hover .shortcut-main:active { transform: translateY(-1px) scale(0.97); transition-duration: 100ms, 100ms, 100ms, 100ms; }
 .shortcut:hover .shortcut-icon { transform: rotate(-5deg) scale(1.06); }
@@ -1705,7 +1705,7 @@ body {
   border: none;
   background: var(--btn-primary);
   color: var(--btn-primary-text);
-  box-shadow: 0 2px 10px rgba(77, 163, 255, 0.18);
+  box-shadow: 0 2px 10px var(--accent-soft);
 }
 
 .permission-btn.primary:hover {
@@ -2228,7 +2228,7 @@ body {
   width: auto;
   margin: 2px 0 0;
   padding: 0;
-  accent-color: var(--accent-border, #4a7dff);
+  accent-color: var(--accent-border);
   cursor: pointer;
 }
 
@@ -2289,7 +2289,7 @@ body {
   font-size: 12px;
   color: var(--err);
   border-top: 1px solid var(--line-soft);
-  background: rgba(224, 108, 108, 0.08);
+  background: color-mix(in srgb, var(--err) 8%, transparent);
   flex-shrink: 0;
   word-break: break-word;
 }
@@ -2317,7 +2317,7 @@ body {
   cursor: pointer;
 }
 .skill-switch input {
-  accent-color: var(--accent-border, #4a7dff);
+  accent-color: var(--accent-border);
   cursor: pointer;
 }
 .skill-lock {
@@ -2835,7 +2835,7 @@ button.start-engine:hover {
 .stopkey-recorder.listening {
   border-style: solid;
   border-color: var(--accent);
-  background: rgba(77, 163, 255, 0.08);
+  background: var(--accent-soft);
   color: var(--accent);
 }
 
@@ -2912,7 +2912,7 @@ button.start-engine:hover {
 .vk-key.on {
   background: var(--accent);
   border-color: var(--accent);
-  color: #0b0e12;
+  color: var(--btn-primary-text);
   font-weight: 600;
 }
 
@@ -3162,7 +3162,7 @@ button.start-engine:hover {
   border: 1px solid var(--line-soft);
   border-radius: 8px;
   padding: 4px 8px;
-  background: var(--bg-soft, rgba(127, 140, 160, 0.06));
+  background: var(--bg-btn);
 }
 .perm-log > summary {
   cursor: pointer;
@@ -3181,7 +3181,7 @@ button.start-engine:hover {
   font-size: 11px;
   padding: 1px 6px;
   border-radius: 999px;
-  background: var(--hover, rgba(127, 140, 160, 0.16));
+  background: var(--bg-btn-hover);
   border: 1px solid var(--line);
   color: var(--text-dim, inherit);
 }
@@ -3286,4 +3286,28 @@ button.start-engine:hover {
 }
 ::selection {
   background: var(--accent-warm-soft);
+}
+
+/* ---------- 任务核对报告：未核对态与阻塞提示 ---------- */
+.agent-task-report--unverified {
+  border-color: color-mix(in srgb, var(--busy) 55%, var(--line));
+}
+.agent-task-report--unverified > details > summary {
+  color: var(--text-strong);
+}
+.agent-task-report__blocked {
+  display: block;
+  margin-top: 8px;
+  color: var(--busy);
+  font-size: 11.5px;
+}
+.agent-task-report button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.provider-test-hint {
+  margin-top: 2px;
+  color: var(--text-faint);
+  font-size: 10.5px;
 }

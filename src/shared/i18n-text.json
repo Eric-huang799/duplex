@@ -3096,5 +3096,7 @@
   "feature.noPlugins": [
     "还没有可用的功能插件",
     "No feature plugins are available"
-  ]
+  ],
+  "providers.testHint": ["测试会发送一次真实请求，可能产生费用。","Testing sends one real request and may incur cost."],
+  "panel.confirmBlockedBySubmission": ["请先核对提交结果，再确认任务完成。","Review the submission result before confirming completion."]
 }

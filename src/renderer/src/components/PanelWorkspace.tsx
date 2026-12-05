@@ -9,6 +9,7 @@ export function PanelWorkspace({ profile, children }: { profile: BrowserPermissi
   const hintId = useId()
   const [level, setLevel] = useState<CodexBrowserPermissionLevel | null>(null)
   const [saving, setSaving] = useState(false)
+  const [pendingDangerous, setPendingDangerous] = useState(false)
   const [error, setError] = useState<'ext.saveFailed' | 'ext.dangerousNotEnabled' | null>(null)
 
   useEffect(() => {
@@ -29,6 +30,20 @@ export function PanelWorkspace({ profile, children }: { profile: BrowserPermissi
   }, [profile])
 
   const modeLabel = t(`ext.browserPermission.${level ?? 'minimal'}`)
+  const applyLevel = async (value: CodexBrowserPermissionLevel): Promise<void> => {
+    setSaving(true)
+    setError(null)
+    try {
+      if (!await window.cobrowse.browserPermissionSet(profile, value)) {
+        setError(value === 'dangerous' ? 'ext.dangerousNotEnabled' : 'ext.saveFailed')
+      }
+    } catch {
+      setError('ext.saveFailed')
+    } finally {
+      setSaving(false)
+      setPendingDangerous(false)
+    }
+  }
   return <details className="panel-workspace">
     <summary>
       <span className="ws-summary-title">{t('panel.workspace')}</span>
@@ -41,25 +56,31 @@ export function PanelWorkspace({ profile, children }: { profile: BrowserPermissi
           {t('ext.browserPermission')}
         </label>
         <select id={`${profile}-browser-permission`} className="model-select"
-          aria-describedby={hintId} value={level ?? 'minimal'} disabled={level === null || saving}
-          onChange={async event => {
+          aria-describedby={hintId} value={pendingDangerous ? 'dangerous' : (level ?? 'minimal')}
+          disabled={level === null || saving}
+          onChange={event => {
             const value = event.currentTarget.value
             if (!isCodexBrowserPermissionLevel(value) || saving) return
-            setSaving(true)
-            setError(null)
-            try {
-              if (!await window.cobrowse.browserPermissionSet(profile, value)) {
-                setError(value === 'dangerous' ? 'ext.dangerousNotEnabled' : 'ext.saveFailed')
-              }
-            } catch {
-              setError('ext.saveFailed')
-            } finally {
-              setSaving(false)
+            // 高危模式必须二次确认，不能一次点击就生效。
+            if (value === 'dangerous' && level !== 'dangerous') {
+              setPendingDangerous(true)
+              return
             }
+            void applyLevel(value)
           }}>
           {CODEX_BROWSER_PERMISSION_LEVELS.map(value =>
             <option key={value} value={value}>{t(`ext.browserPermission.${value}`)}</option>)}
         </select>
+        {pendingDangerous && <div className="ws-dangerous-confirm" role="alertdialog"
+          aria-label={t('ext.browserPermission.dangerous')}>
+          <p>{t('ext.browserPermission.dangerous.hint')}</p>
+          <div className="ws-dangerous-confirm__actions">
+            <button type="button" className="send-btn" disabled={saving}
+              onClick={() => void applyLevel('dangerous')}>{t('ext.dangerousConfirmButton')}</button>
+            <button type="button" className="ws-btn" disabled={saving}
+              onClick={() => setPendingDangerous(false)}>{t('common.cancel')}</button>
+          </div>
+        </div>}
         <small id={hintId} className={`ws-permission-hint${level === 'dangerous' ? ' ws-permission-dangerous' : ''}`}
           role={error ? 'alert' : undefined}>
           {error ? t(error) : t(`ext.browserPermission.${level ?? 'minimal'}.hint`)}

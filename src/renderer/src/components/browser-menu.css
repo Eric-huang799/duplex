@@ -1,7 +1,7 @@
 .browser-menu {
-  --browser-menu-bg: #202226;
-  --browser-menu-line: #3c4046;
-  --browser-menu-hover: #30343a;
+  --browser-menu-bg: var(--bg-elev);
+  --browser-menu-line: var(--line);
+  --browser-menu-hover: var(--bg-btn-hover);
   height: 100vh;
   display: grid;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
@@ -13,8 +13,8 @@
 }
 
 .browser-menu--tools {
-  --browser-menu-bg: #272a2e;
-  --browser-menu-line: #42464d;
+  --browser-menu-bg: var(--bg-elev-2);
+  --browser-menu-line: var(--line);
 }
 
 .browser-menu__pane {
@@ -36,7 +36,7 @@
   color: inherit;
   background: transparent;
   border: 0;
-  border-radius: 3px;
+  border-radius: 7px;
   font: inherit;
 }
 
@@ -47,8 +47,8 @@
 }
 
 .browser-menu button:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
+  outline: 2px solid var(--accent-warm);
+  outline-offset: -2px;
 }
 
 .browser-menu button:disabled {
@@ -100,7 +100,7 @@
 .browser-menu__zoom button[data-action='fullscreen'] {
   margin-left: 3px;
   border-left: 1px solid var(--browser-menu-line);
-  border-radius: 0 3px 3px 0;
+  border-radius: 0 7px 7px 0;
 }
 
 .browser-menu .browser-menu__back { font-weight: 600; }

@@ -4,7 +4,7 @@
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-bottom: 1px solid var(--line);
   font-size: 12.5px;
   color: var(--text-strong, #f2f4f8);
 }
@@ -43,7 +43,7 @@
 }
 
 .tlp-row:hover {
-  background: var(--surface-raised, rgba(255, 255, 255, 0.05));
+  background: var(--bg-elev);
 }
 
 .tlp-time {
@@ -63,15 +63,15 @@
 }
 
 .tlp-kind.takeover {
-  color: #ff9f43;
+  color: var(--busy);
 }
 
 .tlp-kind.resume {
-  color: #4ac97e;
+  color: var(--ok);
 }
 
 .tlp-kind.emergency {
-  color: #ff6b6b;
+  color: var(--err);
 }
 
 .tlp-res {
@@ -84,7 +84,7 @@
 }
 
 .tlp-res.bad {
-  color: #ff9f43;
+  color: var(--busy);
 }
 
 .tlp-note {
@@ -105,7 +105,7 @@
   cursor: pointer;
   padding: 3px 9px;
   border-radius: 7px;
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.16));
+  border: 1px solid var(--line);
   background: transparent;
   color: inherit;
   font-size: 11.5px;

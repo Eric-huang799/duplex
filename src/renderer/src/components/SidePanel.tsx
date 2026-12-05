@@ -102,6 +102,8 @@ function MirrorItem({ ev, pendingToolId }: { ev: MirrorEvent; pendingToolId?: nu
   const [open, setOpen] = useState(false)
   const [reportError, setReportError] = useState(false)
   const [submissionReviewError, setSubmissionReviewError] = useState(false)
+  const [verifying, setVerifying] = useState(false)
+  const [confirming, setConfirming] = useState(false)
 
   if (ev.kind === 'annotation') {
     return <AnnotationNotice ev={ev} />
@@ -110,8 +112,13 @@ function MirrorItem({ ev, pendingToolId }: { ev: MirrorEvent; pendingToolId?: nu
   if (ev.kind === 'task-report') {
     const unverified = ev.checks.filter(check => check.result !== 'field-verified').length
     const pendingSubmissionId = ev.pendingSubmissionId
+    // 提交已发出但结果未核对：提示先核对，但不拦截确认（后端契约是"先确认完成、再核对提交"）。
+    const awaitingSubmission = Boolean(pendingSubmissionId) && !ev.submissionReviewed
     return (
-      <article className="agent-task-report" data-report-id={ev.partID}>
+      <article
+        className={`agent-task-report${unverified > 0 ? ' agent-task-report--unverified' : ''}`}
+        data-report-id={ev.partID}
+      >
         <details>
           <summary>{t('panel.taskReport')} · {t(`panel.reportState.${ev.state}`)}
             {unverified > 0 && ` · ${t('panel.reportUnverifiedCount', { n: unverified })}`}
@@ -125,20 +132,36 @@ function MirrorItem({ ev, pendingToolId }: { ev: MirrorEvent; pendingToolId?: nu
           </ul>}
           {ev.omitted > 0 && <p>{t('panel.reportOmitted', { n: ev.omitted })}</p>}
         </details>
-        {pendingSubmissionId && <div>
+        {awaitingSubmission && <div>
           <p>{t('panel.pendingSubmission')}</p>
-          <button type="button" className="send-btn" data-action="verify-submission" onClick={() => {
-            setSubmissionReviewError(false)
-            void window.cobrowse.agentVerifySubmission(ev.partID, pendingSubmissionId)
-              .then(ok => setSubmissionReviewError(!ok)).catch(() => setSubmissionReviewError(true))
-          }}>{t('panel.verifySubmission')}</button>
+          <button type="button" className="send-btn" data-action="verify-submission"
+            disabled={verifying} aria-busy={verifying}
+            onClick={() => {
+              if (verifying) return
+              setVerifying(true)
+              setSubmissionReviewError(false)
+              void window.cobrowse.agentVerifySubmission(ev.partID, pendingSubmissionId!)
+                .then(ok => setSubmissionReviewError(!ok)).catch(() => setSubmissionReviewError(true))
+                .finally(() => setVerifying(false))
+            }}>{t('panel.verifySubmission')}</button>
           {submissionReviewError && <small role="alert">{t('panel.submissionReviewFailed')}</small>}
         </div>}
         {ev.submissionReviewed && <small>{t('panel.submissionReviewed')}</small>}
-        {ev.state === 'proposed' && <button type="button" className="send-btn" data-action="confirm-task-done" onClick={() => {
-          setReportError(false)
-          void window.cobrowse.agentConfirmReport(ev.partID).then(ok => setReportError(!ok)).catch(() => setReportError(true))
-        }}>{t('panel.confirmTaskDone')}</button>}
+        {ev.state === 'proposed' && <>
+          {awaitingSubmission && <small className="agent-task-report__blocked" role="status">
+            {t('panel.confirmBlockedBySubmission')}
+          </small>}
+          <button type="button" className="send-btn" data-action="confirm-task-done"
+            disabled={confirming} aria-busy={confirming}
+            onClick={() => {
+              if (confirming) return
+              setConfirming(true)
+              setReportError(false)
+              void window.cobrowse.agentConfirmReport(ev.partID)
+                .then(ok => setReportError(!ok)).catch(() => setReportError(true))
+                .finally(() => setConfirming(false))
+            }}>{t('panel.confirmTaskDone')}</button>
+        </>}
         {reportError && <small role="alert">{t('panel.confirmTaskFailed')}</small>}
       </article>
     )
