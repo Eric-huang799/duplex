@@ -705,7 +705,7 @@ export function listAgentTools(): AgentTool[] {
       name: 'DeepSeek Harness',
       kind: DEEPSEEK_HARNESS,
       builtin: true,
-      available: harnessLaunch().desktop || commandExists('dsh'),
+      available: harnessLaunch().desktop || !!process.env.DUPLEX_DSH_BIN || commandExists('dsh'),
       sessionsDir: harnessSessionDir()
     }
   ]

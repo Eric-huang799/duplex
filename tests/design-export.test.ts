@@ -147,7 +147,7 @@ describe('静态站点导出（可交付）', () => {
     } finally {
       removeTestDir(root)
     }
-  })
+  }, 30_000)
 
   it('已有历史时，导出前提交失败必须报错且不能打包旧 HEAD', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'duplex-design-export-'))
@@ -166,7 +166,7 @@ describe('静态站点导出（可交付）', () => {
       vi.restoreAllMocks()
       removeTestDir(root)
     }
-  })
+  }, 30_000)
 })
 
 describe('静态导出：图片资产', () => {

@@ -1,7 +1,7 @@
 # Duplex
 
 > [!NOTE]
-> **Stable 0.3.0.** The design canvas ships as an **optional feature plugin**, bundled and enabled by default (marked "Recommended"), and can be toggled under **Settings → Feature plugins**. Plugin contract: [0.3.0 release notes](docs/release-0.3.0.md). This release also brings the new light/dark theme.
+> **0.3.1-beta.2 pre-release.** Adds task verification, a foreground-input queue, explicit cross-origin iframe grants, DeepSeek Harness integration and a browser menu; **0.3.0 remains the latest stable release**. The design canvas is still an optional recommended plugin. See [0.3.1-beta.2 notes](docs/release-0.3.1-beta.2.md).
 
 [![build](https://github.com/Eric-huang799/duplex/actions/workflows/build.yml/badge.svg)](https://github.com/Eric-huang799/duplex/actions/workflows/build.yml)
 [![Glama](https://glama.ai/mcp/servers/Eric-huang799/duplex/badges/score.svg)](https://glama.ai/mcp/servers/Eric-huang799/duplex)
@@ -112,7 +112,7 @@ It is not a browser wrapper around a remote agent. It is the browser.
 
 ### Installer (Windows / macOS / Linux)
 
-1. Download the Windows installer from [Releases](../../releases): `Duplex-Setup-0.3.0.exe` (NSIS x64; installing over an older version upgrades it in place). This release ships Windows only; build macOS/Linux from source.
+1. Download the latest stable Windows installer from [Releases](../../releases) (currently 0.3.0); `0.3.1-beta.2` is a source-only pre-release. Build macOS/Linux from source.
 2. Run it and launch Duplex.
 
 ### Build from source

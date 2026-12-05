@@ -23,20 +23,6 @@
   overflow-y: auto;
 }
 
-@media (prefers-color-scheme: light) {
-  .browser-menu {
-    --browser-menu-bg: #fafafa;
-    --browser-menu-line: #dedfe2;
-    --browser-menu-hover: #eceef0;
-    --text: #202228;
-    --text-dim: #646872;
-    --accent: #505b6b;
-  }
-  .browser-menu--tools {
-    --browser-menu-bg: #fff;
-    --browser-menu-line: #d3d5d9;
-  }
-}
 
 .browser-menu__group {
   padding: 5px 0;

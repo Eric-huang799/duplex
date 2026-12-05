@@ -19,6 +19,10 @@ const standardActions = new Set([
   'select_option', 'annotation_mode'
 ])
 
+export const CODEX_PERMISSION_TOOL_NAMES: readonly string[] = [
+  ...roundReadTools, ...readTools, ...standardActions
+]
+
 export function isCodexBrowserPermissionLevel(value: unknown): value is CodexBrowserPermissionLevel {
   return CODEX_BROWSER_PERMISSION_LEVELS.some(level => level === value)
 }

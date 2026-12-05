@@ -1,7 +1,7 @@
 # Duplex
 
 > [!NOTE]
-> **0.3.0 正式版。** 设计画布已作为**独立功能插件**提供，内置并默认启用（设置页标记「推荐」），可在 **设置 → 功能插件** 启停；插件接口见 [0.3.0 发布说明](docs/release-0.3.0.md)。本版同时带来全新的亮/暗主题。
+> **0.3.1-beta.2 预发布。** 本分支加入任务核对、前台输入队列、跨域 iframe 授权、Harness 集成和浏览器菜单等能力；**0.3.0 仍是当前 Latest 稳定版**。设计画布仍是独立推荐插件，可在设置 → 功能插件启停。详见 [0.3.1-beta.2 发布说明](docs/release-0.3.1-beta.2.md)。
 
 [![build](https://github.com/Eric-huang799/duplex/actions/workflows/build.yml/badge.svg)](https://github.com/Eric-huang799/duplex/actions/workflows/build.yml)
 [![Glama](https://glama.ai/mcp/servers/Eric-huang799/duplex/badges/score.svg)](https://glama.ai/mcp/servers/Eric-huang799/duplex)
@@ -111,7 +111,7 @@ Duplex 是一个真正的桌面浏览器，同时为人和 AI 设计。AI 在你
 
 ### 安装包（Windows / macOS / Linux）
 
-1. 从 [Releases](../../releases) 下载 Windows 安装包：`Duplex-Setup-0.3.0.exe`（NSIS x64，直接覆盖安装即可升级）。当前 Release 只提供 Windows 安装包；macOS / Linux 可从源码构建。
+1. 从 [Releases](../../releases) 下载最新稳定版 Windows 安装包（当前为 0.3.0）；`0.3.1-beta.2` 为源码预发布，暂未提供安装包。macOS / Linux 可从源码构建。
 2. 安装并启动 Duplex。
 
 ### 从源码构建
