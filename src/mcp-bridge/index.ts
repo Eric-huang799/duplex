@@ -26,7 +26,7 @@ import type { EndpointInfo } from '../shared/protocol'
 
 declare const __dirname: string
 
-const VERSION = '0.3.1-beta.2'
+const VERSION = '0.3.1'
 const panelCodex = process.env['DUPLEX_PANEL_CODEX'] === '1'
 const panelAgent = externalBrowserPermissionProfile(process.env['DUPLEX_PANEL_AGENT'])
 const CALLER_ID = panelCodex

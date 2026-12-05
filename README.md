@@ -1,7 +1,7 @@
 # Duplex
 
 > [!NOTE]
-> **0.3.1-beta.2 pre-release.** Adds task verification, a foreground-input queue, explicit cross-origin iframe grants, DeepSeek Harness integration and a browser menu; **0.3.0 remains the latest stable release**. The design canvas is still an optional recommended plugin. See [0.3.1-beta.2 notes](docs/release-0.3.1-beta.2.md).
+> **Stable 0.3.1.** Adds task verification, a foreground-input queue, explicit cross-origin iframe grants, DeepSeek Harness integration, a unified settings page and browser menu, and the C+B light/dark theme. The design canvas remains an optional recommended plugin. See [0.3.1 release notes](docs/release-0.3.1.md).
 
 [![build](https://github.com/Eric-huang799/duplex/actions/workflows/build.yml/badge.svg)](https://github.com/Eric-huang799/duplex/actions/workflows/build.yml)
 [![Glama](https://glama.ai/mcp/servers/Eric-huang799/duplex/badges/score.svg)](https://glama.ai/mcp/servers/Eric-huang799/duplex)
@@ -34,6 +34,15 @@
 ![Controlling Excel for the web with Duplex](docs/screenshots/excel-web-demo.png)
 
 *A harder, unscripted test: with no spreadsheet-specific skill installed, the built-in model used the stock API and a few simple automation skills to push a whole grade sheet into Excel for the web. It worked, but it was slow and token-heavy — a feasibility demo, not a recommended workflow. The screenshot shows the resulting sheet in the current UI.*
+
+## 0.3.1: task verification, plugins, and a unified UI
+
+- **Task verification** — action reports, field read-back consistency, pending submissions, per-task pause/resume
+- **Foreground input queue** — human and AI input run in order; editing the same field interrupts the agent's write
+- **Tighter permissions** — Codex permission levels, a read-only expression allowlist, explicit cross-origin iframe grants
+- **Design canvas plugin** — standalone, enabled by default, marked Recommended, toggleable in Settings
+- **Unified UI** — C+B light/dark theme, browser menu, favorites, DevTools, one settings page
+- **Start-page background** — default / none / custom; the built-in illustration is back by default
 
 ## 0.3.0: the plugin release
 
@@ -112,7 +121,7 @@ It is not a browser wrapper around a remote agent. It is the browser.
 
 ### Installer (Windows / macOS / Linux)
 
-1. Download the latest stable Windows installer from [Releases](../../releases) (currently 0.3.0); `0.3.1-beta.2` is a source-only pre-release. Build macOS/Linux from source.
+1. Download the Windows installer from [Releases](../../releases): `Duplex-Setup-0.3.1.exe` (NSIS x64; installing over an older version upgrades it in place). This release ships Windows only; build macOS/Linux from source.
 2. Run it and launch Duplex.
 
 ### Build from source

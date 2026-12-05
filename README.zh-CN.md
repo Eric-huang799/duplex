@@ -1,7 +1,7 @@
 # Duplex
 
 > [!NOTE]
-> **0.3.1-beta.2 预发布。** 本分支加入任务核对、前台输入队列、跨域 iframe 授权、Harness 集成和浏览器菜单等能力；**0.3.0 仍是当前 Latest 稳定版**。设计画布仍是独立推荐插件，可在设置 → 功能插件启停。详见 [0.3.1-beta.2 发布说明](docs/release-0.3.1-beta.2.md)。
+> **0.3.1 正式版。** 设计画布仍是独立推荐插件（设置 → 功能插件可启停）。本版加入任务核对、前台输入队列、跨域 iframe 授权、Harness 集成、统一设置页与浏览器菜单，以及 C+B 亮/暗主题。详见 [0.3.1 发布说明](docs/release-0.3.1.md)。
 
 [![build](https://github.com/Eric-huang799/duplex/actions/workflows/build.yml/badge.svg)](https://github.com/Eric-huang799/duplex/actions/workflows/build.yml)
 [![Glama](https://glama.ai/mcp/servers/Eric-huang799/duplex/badges/score.svg)](https://glama.ai/mcp/servers/Eric-huang799/duplex)
@@ -34,6 +34,15 @@
 ![用 Duplex 操控网页版 Excel](docs/screenshots/excel-web-demo.png)
 
 *一次更难的、非脚本化测试：没有安装任何表格专用 skill，内置模型只靠原厂 API 和少量简单自动化 skill，把一整张成绩表写进了网页版 Excel。效果是有的，但过程很慢、消耗了大量 token——这是可行性演示，不是推荐用法。截图为当前界面中的结果表。*
+
+## 0.3.1：任务核对、插件化与统一界面
+
+- **任务核对/证据流** —— 动作报告、字段读回一致性、待核对提交、单任务暂停/继续，避免"说做完了但没做成"
+- **前台输入队列** —— 人工输入与 AI 输入按顺序执行；人工改同一字段会中断当前填写
+- **权限收紧** —— Codex 权限分级、只读表达式白名单、跨域 iframe 显式授权
+- **设计画布插件** —— 独立、默认启用、标记推荐，可在设置中启停
+- **统一界面** —— C+B 亮/暗主题、浏览器菜单、收藏夹、DevTools、统一设置页
+- **起始页背景** —— 默认/无背景/自定义三种模式；默认恢复内置插图
 
 ## 0.3.0：设计画布插件 + 新视觉
 
@@ -111,7 +120,7 @@ Duplex 是一个真正的桌面浏览器，同时为人和 AI 设计。AI 在你
 
 ### 安装包（Windows / macOS / Linux）
 
-1. 从 [Releases](../../releases) 下载最新稳定版 Windows 安装包（当前为 0.3.0）；`0.3.1-beta.2` 为源码预发布，暂未提供安装包。macOS / Linux 可从源码构建。
+1. 从 [Releases](../../releases) 下载 Windows 安装包：`Duplex-Setup-0.3.1.exe`（NSIS x64，直接覆盖安装即可升级）。本版只提供 Windows 安装包；macOS / Linux 可从源码构建。
 2. 安装并启动 Duplex。
 
 ### 从源码构建
