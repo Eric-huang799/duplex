@@ -100,8 +100,13 @@ export function decodeHarnessLog(input: Buffer, frameLimit = Infinity): {
         }
         if (event.type === 'session/title' && typeof event.data?.title === 'string') title = event.data.title
         const role = event.type === 'user/message' ? 'user' : event.type === 'assistant/message' ? 'assistant' : undefined
-        const blocks: unknown = role === 'user' ? event.data?.content : event.data?.message?.content
-        if (!role || !Array.isArray(blocks) || !Number.isFinite(event.time)) continue
+        if (!role || !Number.isFinite(event.time)) continue
+        const message = role === 'user' ? event.data : event.data?.message
+        // Harness also encodes runtime context, skill catalogs and other
+        // injected input as user/message. Display only actual conversation.
+        if (message?.source?.kind !== (role === 'user' ? 'user' : 'model')) continue
+        const blocks: unknown = message.content
+        if (!Array.isArray(blocks)) continue
         const text = blocks.filter(block => block?.type === 'text' && typeof block.text === 'string')
           .map(block => block.text as string).join('').trim()
         if (text) messages.push({ role, ts: event.time, text })

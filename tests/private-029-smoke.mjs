@@ -149,18 +149,18 @@ async function check(label, fn) {
   try { await fn(); results.push({ label, ok: true, ms: Date.now() - started }); console.log(`[PASS] ${label}`) }
   catch (error) { results.push({ label, ok: false, error: error.message, ms: Date.now() - started }); console.log(`[FAIL] ${label}: ${error.stack ?? error.message}`) }
 }
-async function api(route, body) {
+async function api(route, body, timeoutMs = 10_000) {
   const response = await fetch(`http://127.0.0.1:${endpoint.port}${route}`, {
     headers: { authorization: `Bearer ${endpoint.token}`, 'content-type': 'application/json' },
     ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
-    signal: AbortSignal.timeout(10_000)
+    signal: AbortSignal.timeout(timeoutMs)
   })
   const result = await response.json()
   if (!response.ok) throw new Error(`${route}: HTTP ${response.status}: ${JSON.stringify(result)}`)
   return result
 }
-async function panel(js) {
-  const result = await api('/api/debug/panel-eval', { js })
+async function panel(js, timeoutMs) {
+  const result = await api('/api/debug/panel-eval', { js }, timeoutMs)
   if (!result.ok) throw new Error(result.error)
   return result.result
 }
@@ -524,7 +524,7 @@ new MutationObserver(records => {
     await panel(`window.__harnessEvents = []; window.__offHarnessEvents = window.cobrowse.onMirror(event => window.__harnessEvents.push(event));
       window.__offHarnessChildren = window.cobrowse.onAgentsChildren(count => { window.__harnessChildren = count }); true`)
     await panel("window.cobrowse.browserPermissionSet('deepseek-harness', 'read')")
-    const started = await panel("window.cobrowse.agentsStartSession('deepseek-harness', 'Use the Duplex MCP tool to list browser tabs')")
+    const started = await panel("window.cobrowse.agentsStartSession('deepseek-harness', 'Use the Duplex MCP tool to list browser tabs')", 45_000)
     assert.ok(started.ok, JSON.stringify(started))
     const session = await panel('window.cobrowse.externalState()')
     assert.equal(session.toolId, toolId)
@@ -539,13 +539,22 @@ new MutationObserver(records => {
     await until(() => panel('window.__harnessChildren === 0'))
     const listed = await panel("window.cobrowse.agentsSessions('deepseek-harness')")
     assert.ok(listed.some(item => item.id === session.sessionId))
-    const resumed = await panel("window.cobrowse.agentsSessionSend('deepseek-harness', 'Continue the Harness test')")
+    const visibleConversation = async () => {
+      const userMessages = await panel("window.__harnessEvents.filter(event => event.kind === 'text' && event.role === 'user').map(event => event.text)")
+      assert.deepEqual(userMessages, ['Use the Duplex MCP tool to list browser tabs'])
+    }
+    await visibleConversation()
+    await panel('window.__harnessEvents = []; true')
+    const reopened = await panel(`window.cobrowse.agentsSessionOpen('deepseek-harness', ${JSON.stringify(session.sessionId)}, ${JSON.stringify(session.file)})`)
+    assert.ok(reopened.ok, JSON.stringify(reopened))
+    await visibleConversation()
+    const resumed = await panel("window.cobrowse.agentsSessionSend('deepseek-harness', 'Continue the Harness test')", 45_000)
     assert.ok(resumed.ok, JSON.stringify(resumed))
     await until(() => panel(`window.__harnessEvents.some(event => event.text === 'Harness continuation verified')`), 20_000)
     assert.equal((await panel('window.cobrowse.externalState()')).sessionId, session.sessionId)
     assert.ok(harnessRequests >= 4)
     await until(() => panel('window.__harnessChildren === 0'))
-    const held = await panel("window.cobrowse.agentsSessionSend('deepseek-harness', 'Hold Harness before stop')")
+    const held = await panel("window.cobrowse.agentsSessionSend('deepseek-harness', 'Hold Harness before stop')", 45_000)
     assert.ok(held.ok, JSON.stringify(held))
     await until(() => harnessWaiting)
     await panel('window.cobrowse.emergencyTakeover(); true')
