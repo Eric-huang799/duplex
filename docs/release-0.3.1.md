@@ -27,6 +27,7 @@
 - Windows x64 NSIS 安装包：`Duplex-Setup-0.3.1.exe`，可直接覆盖安装旧版本
 - **SHA256**：`19525E277E49A53F913EE0598353C515317259FB1146C180E840C1D624E16218`
 - 未做代码签名：SmartScreen 可能提示"未知发布者"，选择"仍要运行"即可
+- 签名现状与正式证书接入步骤见 `docs/signing.md`（本机自签名验证包不上传 Release）
 - 自动更新元数据：`latest.yml` 与 `Duplex-Setup-0.3.1.exe.blockmap`
 
 ## 验证

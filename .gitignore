@@ -13,3 +13,6 @@ opencode.json
 NVIDIA Corporation/
 HANDOFF.md
 npm/duplex-bridge/index.cjs
+*.pfx
+*.p12
+*.cer
