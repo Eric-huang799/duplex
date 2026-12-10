@@ -37,7 +37,7 @@
 
 ## 安装
 
-Windows x64 NSIS：`Duplex-Setup-0.3.2.exe`，直接覆盖旧版本安装。macOS / Linux 可从源码构建。
+Windows x64 NSIS：`Duplex-Setup-0.3.2.exe`（直接覆盖旧版本）；macOS：`Duplex-Setup-0.3.2.dmg`；Linux：`Duplex-Setup-0.3.2.AppImage`。
 
 ## 验证
 

@@ -127,7 +127,7 @@ Duplex 是一个真正的桌面浏览器，同时为人和 AI 设计。AI 在你
 
 ### 安装包（Windows / macOS / Linux）
 
-1. 从 [Releases](../../releases) 下载 Windows 安装包：`Duplex-Setup-0.3.2.exe`（NSIS x64，直接覆盖安装即可升级）。本版只提供 Windows 安装包；macOS / Linux 可从源码构建。
+1. 从 [Releases](../../releases) 下载：Windows `Duplex-Setup-0.3.2.exe`（NSIS x64）、macOS `Duplex-Setup-0.3.2.dmg`、Linux `Duplex-Setup-0.3.2.AppImage`；Windows 可直接覆盖旧版本升级。
 2. 安装并启动 Duplex。
 
 ### 从源码构建

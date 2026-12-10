@@ -128,7 +128,7 @@ It is not a browser wrapper around a remote agent. It is the browser.
 
 ### Installer (Windows / macOS / Linux)
 
-1. Download the Windows installer from [Releases](../../releases): `Duplex-Setup-0.3.2.exe` (NSIS x64; installing over an older version upgrades it in place). This release ships Windows only; build macOS/Linux from source.
+1. Download from [Releases](../../releases): Windows `Duplex-Setup-0.3.2.exe` (NSIS x64), macOS `Duplex-Setup-0.3.2.dmg`, or Linux `Duplex-Setup-0.3.2.AppImage`. Installing over an older version upgrades it in place.
 2. Run it and launch Duplex.
 
 ### Build from source
