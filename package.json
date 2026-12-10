@@ -1,6 +1,6 @@
 {
   "name": "duplex",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "description": "Duplex - one browser shared by a human and an AI: visual for the human, source-level for the AI",
   "main": "./out/main/index.js",
@@ -66,10 +66,6 @@
     ],
     "win": {
       "icon": "build/icon.png",
-      "signingHashAlgorithms": [
-        "sha256"
-      ],
-      "rfc3161TimeStampServer": "http://timestamp.digicert.com",
       "target": [
         {
           "target": "nsis",
@@ -77,7 +73,13 @@
             "x64"
           ]
         }
-      ]
+      ],
+      "signtoolOptions": {
+        "signingHashAlgorithms": [
+          "sha256"
+        ],
+        "rfc3161TimeStampServer": "http://timestamp.digicert.com"
+      }
     },
     "mac": {
       "icon": "build/icon.png",
@@ -117,6 +119,7 @@
         "repo": "duplex",
         "releaseType": "release"
       }
-    ]
+    ],
+    "artifactName": "Duplex-Setup-${version}.${ext}"
   }
 }

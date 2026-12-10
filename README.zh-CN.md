@@ -1,7 +1,7 @@
 # Duplex
 
 > [!NOTE]
-> **0.3.1 正式版。** 设计画布仍是独立推荐插件（设置 → 功能插件可启停）。本版加入任务核对、前台输入队列、跨域 iframe 授权、Harness 集成、统一设置页与浏览器菜单，以及 C+B 亮/暗主题。详见 [0.3.1 发布说明](docs/release-0.3.1.md)。
+> **0.3.2 正式版。** 新增审批三档（严格 / 仅关键 / 全自动）、随机偶发的水豚运行提示，以及主界面询问式的应用内更新。设计画布仍是独立推荐插件。详见 [0.3.2 发布说明](docs/release-0.3.2.md)。
 
 [![build](https://github.com/Eric-huang799/duplex/actions/workflows/build.yml/badge.svg)](https://github.com/Eric-huang799/duplex/actions/workflows/build.yml)
 [![Glama](https://glama.ai/mcp/servers/Eric-huang799/duplex/badges/score.svg)](https://glama.ai/mcp/servers/Eric-huang799/duplex)
@@ -34,6 +34,13 @@
 ![用 Duplex 操控网页版 Excel](docs/screenshots/excel-web-demo.png)
 
 *一次更难的、非脚本化测试：没有安装任何表格专用 skill，内置模型只靠原厂 API 和少量简单自动化 skill，把一整张成绩表写进了网页版 Excel。效果是有的，但过程很慢、消耗了大量 token——这是可行性演示，不是推荐用法。截图为当前界面中的结果表。*
+
+## 0.3.2：审批、更新与运行提示
+
+- **审批三档** —— 严格 / 仅关键 / 全自动，输入框上方直接切换并持久化
+- **运行提示** —— 默认真实进度；长任务每 10–25 秒随机冒一句水豚短句
+- **应用内更新** —— GitHub Release 源、主界面弹窗、确认后才下载；「不再提醒」需二次确认
+- **发布闸门** —— tag、版本、说明、CHANGELOG 必须一致；CI 缺少 latest*.yml 拒绝发布
 
 ## 0.3.1：任务核对、插件化与统一界面
 
@@ -120,7 +127,7 @@ Duplex 是一个真正的桌面浏览器，同时为人和 AI 设计。AI 在你
 
 ### 安装包（Windows / macOS / Linux）
 
-1. 从 [Releases](../../releases) 下载 Windows 安装包：`Duplex-Setup-0.3.1.exe`（NSIS x64，直接覆盖安装即可升级）。本版只提供 Windows 安装包；macOS / Linux 可从源码构建。
+1. 从 [Releases](../../releases) 下载 Windows 安装包：`Duplex-Setup-0.3.2.exe`（NSIS x64，直接覆盖安装即可升级）。本版只提供 Windows 安装包；macOS / Linux 可从源码构建。
 2. 安装并启动 Duplex。
 
 ### 从源码构建

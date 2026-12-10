@@ -1,7 +1,7 @@
 # Duplex
 
 > [!NOTE]
-> **Stable 0.3.1.** Adds task verification, a foreground-input queue, explicit cross-origin iframe grants, DeepSeek Harness integration, a unified settings page and browser menu, and the C+B light/dark theme. The design canvas remains an optional recommended plugin. See [0.3.1 release notes](docs/release-0.3.1.md).
+> **Stable 0.3.2.** Approval presets (strict / key-only / auto), a capybara run-note that appears only at random, and in-app updates that ask before downloading. Design canvas remains an optional recommended plugin. See [0.3.2 release notes](docs/release-0.3.2.md).
 
 [![build](https://github.com/Eric-huang799/duplex/actions/workflows/build.yml/badge.svg)](https://github.com/Eric-huang799/duplex/actions/workflows/build.yml)
 [![Glama](https://glama.ai/mcp/servers/Eric-huang799/duplex/badges/score.svg)](https://glama.ai/mcp/servers/Eric-huang799/duplex)
@@ -34,6 +34,13 @@
 ![Controlling Excel for the web with Duplex](docs/screenshots/excel-web-demo.png)
 
 *A harder, unscripted test: with no spreadsheet-specific skill installed, the built-in model used the stock API and a few simple automation skills to push a whole grade sheet into Excel for the web. It worked, but it was slow and token-heavy — a feasibility demo, not a recommended workflow. The screenshot shows the resulting sheet in the current UI.*
+
+## 0.3.2: approval, updates, and run notes
+
+- **Approval presets** — strict / key-only / full-auto, switchable above the composer
+- **Run notes** — real elapsed status by default; a random capybara quip every 10–25s on longer runs
+- **In-app updates** — GitHub Releases feed, a main-window dialog, download only after confirmation, "don't remind me" with a second confirmation
+- **Release gate** — tag, version, notes and changelog must agree; CI refuses releases without latest*.yml
 
 ## 0.3.1: task verification, plugins, and a unified UI
 
@@ -121,7 +128,7 @@ It is not a browser wrapper around a remote agent. It is the browser.
 
 ### Installer (Windows / macOS / Linux)
 
-1. Download the Windows installer from [Releases](../../releases): `Duplex-Setup-0.3.1.exe` (NSIS x64; installing over an older version upgrades it in place). This release ships Windows only; build macOS/Linux from source.
+1. Download the Windows installer from [Releases](../../releases): `Duplex-Setup-0.3.2.exe` (NSIS x64; installing over an older version upgrades it in place). This release ships Windows only; build macOS/Linux from source.
 2. Run it and launch Duplex.
 
 ### Build from source
