@@ -11,6 +11,7 @@ import { ToolCard } from './ToolCard'
 import { RunMood } from './RunMood'
 import { WorkspaceTray } from './WorkspaceTray'
 import { PermissionCard, type PermissionRequest } from './PermissionCard'
+import { ApprovalBar } from './ApprovalBar'
 import { MarkdownProse } from './Markdown'
 import { ModelAccessPanel } from './ModelAccessPanel'
 import { ExternalToolPanel, type AgentToolInfo } from './ExternalToolPanel'
@@ -1204,10 +1205,7 @@ export function SidePanel({
       )}
 
       {isAgent && (
-        <RunMood
-          busy={agentSessionState === 'busy' && !aiPaused && confirms.length === 0}
-          events={agentEvents}
-        />
+        <RunMood busy={agentSessionState === 'busy' && !aiPaused && confirms.length === 0} />
       )}
 
 
@@ -1276,6 +1274,7 @@ export function SidePanel({
         </label>
         {revisionReplies[taskKey(revisionTask)] && <p role="status">{revisionReplies[taskKey(revisionTask)]}</p>}
       </div>}
+      {isAgent && !aiPaused && <ApprovalBar />}
       <div className="composer">
         <textarea
           ref={composerRef}

@@ -14,6 +14,7 @@ import { DEFAULT_ENGINE, SEARCH_ENGINES, type SearchEngine } from '../shared/sea
 import { normalizeBinding } from '../shared/hotkeys'
 import { isShortcutAction } from '../shared/shortcuts'
 import { isValidLangSetting, type LangSetting } from '../shared/i18n'
+import { isApprovalMode, type ApprovalMode } from '../shared/approval'
 import { mt } from './i18n'
 
 /** Default global emergency-stop hotkeys (parsed as hotkey combos, e.g. "F2" / "Ctrl+Shift+K"). */
@@ -62,6 +63,7 @@ const cache: {
   adblockEnabled: boolean
   aiPaused: boolean
   agentAutoContinueRounds: number
+  approvalMode: ApprovalMode
   shortcuts: Record<string, string>
 } = {
   theme: 'system',
@@ -76,6 +78,7 @@ const cache: {
   adblockEnabled: true,
   aiPaused: false,
   agentAutoContinueRounds: 0,
+  approvalMode: 'strict',
   shortcuts: {}
 }
 
@@ -256,6 +259,7 @@ export function loadSettings(): {
   adblockEnabled: boolean
   aiPaused: boolean
   agentAutoContinueRounds: number
+  approvalMode: ApprovalMode
   shortcuts: Record<string, string>
 } {
   let raw: Record<string, unknown>
@@ -301,6 +305,7 @@ export function loadSettings(): {
       Math.floor(typeof raw.agentAutoContinueRounds === 'number' ? raw.agentAutoContinueRounds : 0)
     )
   )
+  cache.approvalMode = isApprovalMode(raw.approvalMode) ? raw.approvalMode : 'strict'
   if (raw.shortcuts !== undefined) cache.shortcuts = sanitizeShortcutOverrides(raw.shortcuts)
   return {
     theme: cache.theme,
@@ -315,6 +320,7 @@ export function loadSettings(): {
     adblockEnabled: cache.adblockEnabled,
     aiPaused: cache.aiPaused,
     agentAutoContinueRounds: cache.agentAutoContinueRounds,
+    approvalMode: cache.approvalMode,
     shortcuts: { ...cache.shortcuts }
   }
 }
@@ -336,6 +342,13 @@ export function activeAgentConfig(): AgentConfig | null {
     idleTimeoutMs: p.idleTimeoutMs,
     imageInput: p.imageInput
   }
+}
+
+export function saveApprovalMode(mode: ApprovalMode): SaveResult {
+  if (!isApprovalMode(mode)) return { ok: false, error: 'invalid approval mode' }
+  const r = savePatch({ approvalMode: mode })
+  if (r.ok) cache.approvalMode = mode
+  return r
 }
 
 export function saveTheme(theme: ThemeSetting): SaveResult {

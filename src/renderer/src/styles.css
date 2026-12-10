@@ -3379,3 +3379,72 @@ button.start-engine:hover {
     -webkit-text-fill-color: currentColor;
   }
 }
+
+/* 审批三档：贴在输入框上方，随时可改 */
+.approval-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px 0;
+  font-size: 10px;
+  color: var(--text-faint);
+  flex-wrap: wrap;
+}
+
+.approval-bar__label {
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+.approval-bar__seg {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--line-soft);
+  background: var(--bg-btn);
+}
+
+.approval-bar__seg button {
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 10px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.approval-bar__seg button:hover {
+  color: var(--text);
+}
+
+.approval-bar__seg button.on {
+  background: var(--accent-warm-soft);
+  color: var(--text-strong);
+  box-shadow: inset 0 0 0 1px var(--accent-warm);
+}
+
+.approval-bar__seg button:disabled {
+  opacity: .5;
+  cursor: default;
+}
+
+.approval-bar__hint {
+  flex: 1 1 100%;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 9.5px;
+  color: var(--text-faint);
+}
+
+.run-mood__phrase {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
