@@ -143,6 +143,15 @@ export function SettingsPanel({ section, onSection }: { section: SettingsSection
     }
   }
 
+  const downloadUpdate = async (): Promise<void> => {
+    setUpdating(true)
+    try {
+      setUpdate(await window.cobrowse.updateDownload())
+    } finally {
+      setUpdating(false)
+    }
+  }
+
   // 发现新版本后自动轮询状态：模块是拉取式的，不轮询就永远停在 "available"
   useEffect(() => {
     if (update.state !== 'available' && update.state !== 'downloading') return

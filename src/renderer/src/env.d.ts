@@ -131,8 +131,9 @@ interface CobrowseApi {
   ): Promise<{ ok: boolean; trusted: boolean; canceled?: boolean }>
   settingsConsentRevoke(actor: string, origin: string): Promise<{ ok: boolean; removed: boolean }>
   appVersion(): Promise<{ version: string; packaged: boolean }>
-  updateStatus(): Promise<{ state: string; version?: string; error?: string }>
-  updateCheck(): Promise<{ state: string; version?: string; error?: string }>
+  updateStatus(): Promise<{ state: string; version?: string; error?: string; percent?: number }>
+  updateCheck(): Promise<{ state: string; version?: string; error?: string; percent?: number }>
+  updateDownload(): Promise<{ state: string; version?: string; error?: string; percent?: number }>
   updateInstall(): Promise<{ ok: boolean }>
   transcriptExport(payload: {
     events: unknown[]

@@ -148,10 +148,12 @@ const api = {
     ipcRenderer.invoke('settings:consent-trust-set', enabled),
   // ── 关于与更新 ──────────────────────────────────────────────────────────
   appVersion: (): Promise<{ version: string; packaged: boolean }> => ipcRenderer.invoke('app:version'),
-  updateStatus: (): Promise<{ state: string; version?: string; error?: string }> =>
+  updateStatus: (): Promise<{ state: string; version?: string; error?: string; percent?: number }> =>
     ipcRenderer.invoke('app:update-status'),
-  updateCheck: (): Promise<{ state: string; version?: string; error?: string }> =>
+  updateCheck: (): Promise<{ state: string; version?: string; error?: string; percent?: number }> =>
     ipcRenderer.invoke('app:update-check'),
+  updateDownload: (): Promise<{ state: string; version?: string; error?: string; percent?: number }> =>
+    ipcRenderer.invoke('app:update-download'),
   updateInstall: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('app:update-install'),
   transcriptExport: (payload: {
     events: unknown[]

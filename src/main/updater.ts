@@ -12,6 +12,8 @@ export interface UpdaterLike {
   autoDownload: boolean
   autoInstallOnAppQuit: boolean
   checkForUpdates(): Promise<{ updateInfo?: { version?: string } } | null>
+  /** 用户点「更新」后才下载（autoDownload 关闭）。 */
+  downloadUpdate?(): Promise<unknown>
   quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void
   on(event: string, listener: (...args: any[]) => void): void
 }
@@ -21,6 +23,8 @@ export interface UpdateStatus {
   state: string
   version?: string
   error?: string
+  /** 下载进度 0–100（仅 downloading 时）。 */
+  percent?: number
 }
 
 export interface UpdaterDeps {
@@ -74,9 +78,9 @@ export class AppUpdater {
     }
     this.updater = loaded
     try {
-      // 后台先下好：用户点「重启并更新」时才有现成的包；
-      // 退出时自动装上，避免用户永远停在下载当天的版本。
-      loaded.autoDownload = true
+      // 发现新版本后不自动下载：主界面弹窗由用户选择「更新」或「暂不更新」。
+      // 用户确认更新后才调用 download()，退出时仍自动安装已下载的包。
+      loaded.autoDownload = false
       loaded.autoInstallOnAppQuit = true
       this.listen(loaded)
     } catch (error) {
@@ -95,6 +99,15 @@ export class AppUpdater {
       const version = versionOf(info)
       this.current = version ? { state: 'ready', version } : { state: 'ready' }
       this.log(`[updater] 新版本 ${version ?? ''} 已下载，等待重启安装`)
+    })
+    updater.on('download-progress', (progress: unknown) => {
+      const raw = (progress as { percent?: unknown } | null)?.percent
+      const percent = typeof raw === 'number' && Number.isFinite(raw)
+        ? Math.max(0, Math.min(100, Math.round(raw)))
+        : undefined
+      if (this.current.state === 'downloading') {
+        this.current = { ...this.current, ...(percent == null ? {} : { percent }) }
+      }
     })
     updater.on('error', (error: unknown) => {
       this.setError(`更新出错：${describeError(error)}`)
@@ -137,6 +150,30 @@ export class AppUpdater {
       }
     } catch (error) {
       this.setError(`检查更新失败：${describeError(error)}`)
+    }
+    return this.status()
+  }
+
+  /** 用户确认更新后调用；只在 available 状态生效。 */
+  async download(): Promise<UpdateStatus> {
+    const updater = this.updater
+    if (!updater || this.current.state !== 'available') {
+      this.log('[updater] 忽略下载请求：当前没有待确认的新版本')
+      return this.status()
+    }
+    const version = this.current.version
+    this.current = { state: 'downloading', ...(version ? { version } : {}), percent: 0 }
+    this.log(`[updater] 开始下载更新 ${version ?? ''}`)
+    try {
+      if (!updater.downloadUpdate) throw new Error('当前更新器不支持手动下载')
+      await updater.downloadUpdate()
+      // 正常情况下 update-downloaded 事件已把状态改成 ready；若事件没来但下载已结束，这里兜底。
+      if (this.current.state === 'downloading') {
+        this.current = { state: 'ready', ...(version ? { version } : {}) }
+        this.log('[updater] 下载完成（未收到事件，按 ready 处理）')
+      }
+    } catch (error) {
+      this.setError(`下载更新失败：${describeError(error)}`)
     }
     return this.status()
   }

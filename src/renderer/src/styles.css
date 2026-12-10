@@ -3487,3 +3487,139 @@ button.start-engine:hover {
   cursor: pointer;
   padding: 0 2px;
 }
+
+/* 主界面更新弹窗 */
+.update-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(20, 18, 15, 0.28);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+}
+
+.update-dialog {
+  width: min(430px, 100%);
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--bg-elev);
+  color: var(--text);
+  box-shadow: var(--shadow-pop);
+  padding: 20px 20px 16px;
+}
+
+.update-dialog__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.update-dialog__head h2 {
+  margin: 3px 0 0;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--text-strong);
+}
+
+.update-dialog__eyebrow {
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--accent-warm);
+}
+
+.update-dialog__close {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.update-dialog__text {
+  margin: 14px 0 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-dim);
+}
+
+.update-dialog__hint {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-faint);
+}
+
+.update-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.update-dialog__later,
+.update-dialog__primary {
+  border-radius: 7px;
+  padding: 7px 12px;
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.update-dialog__later {
+  border: 1px solid var(--line);
+  background: var(--bg-btn);
+  color: var(--text-dim);
+}
+
+.update-dialog__later:hover {
+  background: var(--bg-btn-hover);
+}
+
+.update-dialog__primary {
+  border: 0;
+  background: var(--accent-warm);
+  color: var(--accent-warm-text);
+}
+
+.update-dialog__primary:hover {
+  background: var(--accent-warm-strong);
+}
+
+.update-dialog__remember {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.update-dialog__remember input {
+  accent-color: var(--accent-warm);
+}
+
+.update-dialog__progress {
+  height: 4px;
+  margin-top: 12px;
+  border-radius: 3px;
+  background: var(--line-soft);
+  overflow: hidden;
+}
+
+.update-dialog__progress span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent-warm);
+  transition: width 160ms ease;
+}

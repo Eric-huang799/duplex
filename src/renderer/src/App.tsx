@@ -14,6 +14,7 @@ import type { BrowserDataSnapshot, DownloadRecord } from '../../shared/protocol'
 import { PermissionBar } from './components/PermissionBar'
 import { SettingsPanel } from './components/SettingsPanel'
 import { SiteRiskBar, type SiteRiskNotice } from './components/SiteRiskBar'
+import { UpdateDialog } from './components/UpdateDialog'
 import { CommandPalette, type PaletteCommand } from './components/CommandPalette'
 import { DevToolsSplitter } from './components/DevToolsSplitter'
 import type { PermissionAnswer, PermissionAskRequest } from '../../shared/permissions'
@@ -154,6 +155,9 @@ export default function App(): React.JSX.Element {
   const [toastLeaving, setToastLeaving] = useState(false)
   const [updateReady, setUpdateReady] = useState('')
   const [updateDismissed, setUpdateDismissed] = useState(false)
+  const [updateNotice, setUpdateNotice] = useState('')
+  const updateIgnoredRef = useRef(localStorage.getItem('duplex-update-ignored') ?? '')
+  const updateLaterRef = useRef('')
   const [findResult, setFindResult] = useState<{ tabId: number; matches: number; activeMatch: number } | null>(null)
   const [loadError, setLoadError] = useState<LoadErrorInfo | null>(null)
   const [annotationActive, setAnnotationActive] = useState(false)
@@ -665,18 +669,23 @@ export default function App(): React.JSX.Element {
 
   useEffect(() => {
     let alive = true
+    const apply = (status: { state: string; version?: string }): void => {
+      if (!alive) return
+      if (status.state === 'available' && status.version &&
+        status.version !== updateIgnoredRef.current && status.version !== updateLaterRef.current) {
+        setUpdateNotice(status.version)
+      }
+      if (status.state === 'ready') setUpdateReady(status.version ?? '—')
+    }
     const poll = async (): Promise<void> => {
       try {
-        const status = await window.cobrowse.updateStatus()
-        if (alive && status.state === 'ready') setUpdateReady(status.version ?? '—')
+        apply(await window.cobrowse.updateStatus())
       } catch {
         /* updater disabled or offline */
       }
     }
     const onOnline = (): void => {
-      void window.cobrowse.updateCheck().then((status) => {
-        if (alive && status.state === 'ready') setUpdateReady(status.version ?? '—')
-      }).catch(() => undefined)
+      void window.cobrowse.updateCheck().then(apply).catch(() => undefined)
     }
     void poll()
     const timer = window.setInterval(() => void poll(), 60_000)
@@ -880,7 +889,23 @@ export default function App(): React.JSX.Element {
         open={paletteOpen}
         commands={paletteCommands}
         onClose={() => setPaletteOpen(false)}
-      />      <div className="left-col">
+      />
+      {updateNotice && (
+        <UpdateDialog
+          version={updateNotice}
+          onDismiss={(ignore) => {
+            if (ignore) {
+              localStorage.setItem('duplex-update-ignored', updateNotice)
+              updateIgnoredRef.current = updateNotice
+            } else {
+              updateLaterRef.current = updateNotice
+            }
+            setUpdateNotice('')
+          }}
+          onReady={(version) => setUpdateReady(version)}
+        />
+      )}
+      <div className="left-col">
         <TabBar
           tabs={tabs}
           activeTabId={activeTabId}
@@ -1056,7 +1081,7 @@ export default function App(): React.JSX.Element {
         <div className="toast-stack">
           {stopToast && <div className="stop-toast">{stopToast}</div>}
           {toast && <div className={`stop-toast${toastLeaving ? ' leaving' : ''}`}>{toast}</div>}
-          {updateReady && !updateDismissed && (
+          {updateReady && !updateDismissed && !updateNotice && (
             <div className="update-toast" role="status">
               <span>{t('app.updateReady', { version: updateReady })}</span>
               <button

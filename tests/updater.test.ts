@@ -8,6 +8,7 @@ type CheckResult = { updateInfo?: { version?: string } } | null
 function fakeUpdater() {
   const listeners = new Map<string, Listener[]>()
   const checkForUpdates = vi.fn(async (): Promise<CheckResult> => null)
+  const downloadUpdate = vi.fn(async (): Promise<unknown> => null)
   const quitAndInstall = vi.fn()
   const on = vi.fn((event: string, listener: Listener) => {
     const bucket = listeners.get(event)
@@ -21,10 +22,11 @@ function fakeUpdater() {
     autoDownload: false,
     autoInstallOnAppQuit: false,
     checkForUpdates,
+    downloadUpdate,
     quitAndInstall,
     on
   }
-  return { updater, checkForUpdates, quitAndInstall, on, emit }
+  return { updater, checkForUpdates, downloadUpdate, quitAndInstall, on, emit }
 }
 
 describe('AppUpdater', () => {
@@ -51,13 +53,13 @@ describe('AppUpdater', () => {
     expect(await app.check()).toEqual({ state: 'disabled' })
   })
 
-  it('接管 updater：开启自动下载/退出安装，并订阅三类事件', () => {
+  it('接管 updater：关闭自动下载、开启退出安装，并订阅四类事件', () => {
     const { updater: fake, on } = fakeUpdater()
     new AppUpdater({ feedConfigured: true, load: () => fake })
-    expect(fake.autoDownload).toBe(true)
+    expect(fake.autoDownload).toBe(false)
     expect(fake.autoInstallOnAppQuit).toBe(true)
     const events = on.mock.calls.map((call) => call[0])
-    expect(events).toEqual(expect.arrayContaining(['update-available', 'update-downloaded', 'error']))
+    expect(events).toEqual(expect.arrayContaining(['update-available', 'update-downloaded', 'download-progress', 'error']))
   })
 
   it('check 成功但没有更新事件：none', async () => {
@@ -76,6 +78,29 @@ describe('AppUpdater', () => {
     })
     const app = new AppUpdater({ feedConfigured: true, load: () => fake })
     expect(await app.check()).toEqual({ state: 'available', version: '0.4.0' })
+  })
+
+  it('只有用户确认后 download 才调用 downloadUpdate，并进入 ready', async () => {
+    const { updater: fake, downloadUpdate, emit } = fakeUpdater()
+    const app = new AppUpdater({ feedConfigured: true, load: () => fake })
+    expect((await app.download()).state).not.toBe('ready')
+    expect(downloadUpdate).not.toHaveBeenCalled()
+    emit('update-available', { version: '0.4.0' })
+    expect(await app.download()).toEqual({ state: 'ready', version: '0.4.0' })
+    expect(downloadUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('下载进度事件更新 percent，失败进入 error', async () => {
+    const { updater: fake, downloadUpdate, emit } = fakeUpdater()
+    downloadUpdate.mockImplementation(async () => {
+      emit('download-progress', { percent: 42.6 })
+      throw new Error('网络断开')
+    })
+    const app = new AppUpdater({ feedConfigured: true, load: () => fake })
+    emit('update-available', { version: '0.4.0' })
+    const status = await app.download()
+    expect(status.state).toBe('error')
+    expect(status.error).toContain('网络断开')
   })
 
   it('update-downloaded 后 ready，install 调用一次 quitAndInstall', () => {

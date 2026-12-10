@@ -3694,6 +3694,7 @@ function setupIpc(): void {
   ipcMain.handle('app:version', () => ({ version: app.getVersion(), packaged: app.isPackaged }))
   ipcMain.handle('app:update-status', () => appUpdater?.status() ?? { state: 'disabled' })
   ipcMain.handle('app:update-check', async () => (appUpdater ? await appUpdater.check() : { state: 'disabled' }))
+  ipcMain.handle('app:update-download', async () => (appUpdater ? await appUpdater.download() : { state: 'disabled' }))
   ipcMain.handle('app:update-install', () => ({ ok: appUpdater?.install() ?? false }))
   ipcMain.handle('assets:list', () => ({ assets: assetStore?.list() ?? [] }))
   ipcMain.handle('assets:import', (_event, paths: unknown) => {
