@@ -50,7 +50,9 @@ export function mimeForName(name: string): string {
 }
 
 export function sanitizeAssetName(raw: string): string {
-  const base = path.basename(raw).replace(/[\u0000-\u001f\u007f/\\]/g, '_').trim()
+  // path.basename only understands the host separator; normalize both so the
+  // same name is produced on Windows, macOS and Linux (CI runs all three).
+  const base = path.basename(raw.replace(/\\/g, '/')).replace(/[\u0000-\u001f\u007f/\\]/g, '_').trim()
   const name = base.replace(/^\.+/, '')
   return (name || 'asset').slice(0, 120)
 }
