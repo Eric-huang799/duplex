@@ -17,13 +17,23 @@ jobs:
         include:
           - os: windows-latest
             flag: --win
-            pattern: release/*.exe
+            pattern: |
+              release/*.exe
+              release/*.yml
+              release/*.blockmap
           - os: macos-latest
             flag: --mac
-            pattern: release/*.dmg
+            pattern: |
+              release/*.dmg
+              release/*.zip
+              release/*.yml
+              release/*.blockmap
           - os: ubuntu-latest
             flag: --linux
-            pattern: release/*.AppImage
+            pattern: |
+              release/*.AppImage
+              release/*.yml
+              release/*.blockmap
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -37,6 +47,9 @@ jobs:
         run: npm run typecheck
       - name: Unit tests
         run: npm test
+      - name: Verify release metadata
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: node scripts/check-release.mjs "$GITHUB_REF_NAME"
       - name: Build MCP bridge
         run: npm run build:bridge
       - name: Build app
@@ -56,6 +69,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -66,6 +80,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           tag="${GITHUB_REF_NAME}"
+          notes="docs/release-${tag#v}.md"
+          test -f "$notes"
           # 预发布（如 v0.3.0-beta.1）必须保留 prerelease 标记：
           # GitHub 不允许把 prerelease 同时标成 latest，硬写 --latest 会让这个 job 以 422 失败。
           # 之前 0.3.0-beta.1 的 CI 就是这样红的，而产物其实已经传上去了。
@@ -76,10 +92,15 @@ jobs:
           fi
           if [[ "$is_pre" == "1" ]]; then
             gh release view "$tag" >/dev/null 2>&1 || \
-              gh release create "$tag" --title "Duplex $tag" --generate-notes --prerelease
+              gh release create "$tag" --title "Duplex $tag" --notes-file "$notes" --prerelease
           else
             gh release view "$tag" >/dev/null 2>&1 || \
-              gh release create "$tag" --title "Duplex $tag" --generate-notes
+              gh release create "$tag" --title "Duplex $tag" --notes-file "$notes"
+          fi
+          # 自动更新依赖这些文件；缺了宁可不发，也不要让用户永远收不到更新
+          if ! ls artifacts/*.yml >/dev/null 2>&1; then
+            echo "missing latest*.yml; refusing to publish an un-updatable release" >&2
+            exit 1
           fi
           gh release upload "$tag" artifacts/* --clobber
           # 重新推 tag 可能让 release 变回 draft：确保发布出去；

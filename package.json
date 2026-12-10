@@ -20,7 +20,8 @@
     "predist:linux": "npm run build:bridge && npm run build",
     "dist": "electron-builder --win --publish never",
     "dist:mac": "electron-builder --mac --publish never",
-    "dist:linux": "electron-builder --linux --publish never"
+    "dist:linux": "electron-builder --linux --publish never",
+    "release:check": "node scripts/check-release.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.3",
@@ -108,6 +109,14 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Duplex"
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Eric-huang799",
+        "repo": "duplex",
+        "releaseType": "release"
+      }
+    ]
   }
 }

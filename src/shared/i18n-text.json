@@ -771,6 +771,8 @@
     "AI 操作等待确认，请打开 AI 面板查看",
     "An AI action is waiting for confirmation; open the AI panel"
   ],
+  "app.updateReady": ["新版本 {version} 已下载，重启后完成更新", "Version {version} is downloaded; restart to finish updating"],
+  "app.updateRestart": ["重启并更新", "Restart and update"],
   "app.aiResumed": [
     "AI 已恢复",
     "AI resumed"

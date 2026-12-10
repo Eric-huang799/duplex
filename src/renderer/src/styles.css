@@ -3448,3 +3448,42 @@ button.start-engine:hover {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+
+/* 更新就绪提示 */
+.update-toast {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--accent-warm);
+  background: var(--menu-bg);
+  color: var(--text);
+  font-size: 11px;
+  box-shadow: var(--shadow-pop);
+}
+
+.update-toast__go {
+  border: 0;
+  border-radius: 6px;
+  padding: 4px 9px;
+  background: var(--accent-warm);
+  color: var(--accent-warm-text);
+  font-family: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.update-toast__go:hover {
+  background: var(--accent-warm-strong);
+}
+
+.update-toast__close {
+  border: 0;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}

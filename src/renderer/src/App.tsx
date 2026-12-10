@@ -152,6 +152,8 @@ export default function App(): React.JSX.Element {
   const [stopToast, setStopToast] = useState('')
   const [toast, setToast] = useState('')
   const [toastLeaving, setToastLeaving] = useState(false)
+  const [updateReady, setUpdateReady] = useState('')
+  const [updateDismissed, setUpdateDismissed] = useState(false)
   const [findResult, setFindResult] = useState<{ tabId: number; matches: number; activeMatch: number } | null>(null)
   const [loadError, setLoadError] = useState<LoadErrorInfo | null>(null)
   const [annotationActive, setAnnotationActive] = useState(false)
@@ -662,6 +664,31 @@ export default function App(): React.JSX.Element {
   }, [showToast])
 
   useEffect(() => {
+    let alive = true
+    const poll = async (): Promise<void> => {
+      try {
+        const status = await window.cobrowse.updateStatus()
+        if (alive && status.state === 'ready') setUpdateReady(status.version ?? '—')
+      } catch {
+        /* updater disabled or offline */
+      }
+    }
+    const onOnline = (): void => {
+      void window.cobrowse.updateCheck().then((status) => {
+        if (alive && status.state === 'ready') setUpdateReady(status.version ?? '—')
+      }).catch(() => undefined)
+    }
+    void poll()
+    const timer = window.setInterval(() => void poll(), 60_000)
+    window.addEventListener('online', onOnline)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+      window.removeEventListener('online', onOnline)
+    }
+  }, [])
+
+  useEffect(() => {
     return () => {
       if (toastTimerRef.current != null) window.clearTimeout(toastTimerRef.current)
       if (stopToastTimerRef.current != null) window.clearTimeout(stopToastTimerRef.current)
@@ -1029,6 +1056,26 @@ export default function App(): React.JSX.Element {
         <div className="toast-stack">
           {stopToast && <div className="stop-toast">{stopToast}</div>}
           {toast && <div className={`stop-toast${toastLeaving ? ' leaving' : ''}`}>{toast}</div>}
+          {updateReady && !updateDismissed && (
+            <div className="update-toast" role="status">
+              <span>{t('app.updateReady', { version: updateReady })}</span>
+              <button
+                type="button"
+                className="update-toast__go"
+                onClick={() => void window.cobrowse.updateInstall()}
+              >
+                {t('app.updateRestart')}
+              </button>
+              <button
+                type="button"
+                className="update-toast__close"
+                aria-label={t('common.close')}
+                onClick={() => setUpdateDismissed(true)}
+              >
+                ×
+              </button>
+            </div>
+          )}
           {loadError && (
             <div className="stop-toast" style={{ pointerEvents: 'auto' }}>
               {t('app.loadError', { desc: loadError.desc, url: loadError.url })}

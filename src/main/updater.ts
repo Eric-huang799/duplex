@@ -119,7 +119,7 @@ export class AppUpdater {
       this.log('[updater] 跳过检查：自动更新不可用')
       return this.status()
     }
-    if (this.current.state === 'ready' || this.current.state === 'downloading') {
+    if (this.current.state === 'checking' || this.current.state === 'ready' || this.current.state === 'downloading') {
       // 已经下载/正在下载时再查一次只会把界面状态打回上一个阶段
       return this.status()
     }
