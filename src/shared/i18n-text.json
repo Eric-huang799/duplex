@@ -1234,6 +1234,14 @@
     "紧急停止：终止从面板发起的任务进程",
     "Emergency stop: terminate task processes started from the panel"
   ],
+  "run.mood.boot": ["正在打开电脑…", "Booting up the computer…"],
+  "run.mood.beans": ["正在把咖啡豆倒进壶里…", "Pouring beans into the pot…"],
+  "run.mood.brew": ["正在煮咖啡…", "Brewing the coffee…"],
+  "run.mood.nap": ["咖啡还在滴，先眯一会儿…", "Coffee's dripping; taking a quick nap…"],
+  "run.mood.typing": ["正在敲键盘，假装很忙…", "Typing away, looking busy…"],
+  "run.mood.tidy": ["正在收拾桌面…", "Tidying the desk…"],
+  "run.mood.hamster": ["正在贿赂仓鼠…", "Bribing the hamsters…"],
+  "run.mood.real": ["正在生成 · 已用 {s}s", "Generating · {s}s elapsed"],
   "panel.generating": [
     "正在生成…",
     "Generating…"

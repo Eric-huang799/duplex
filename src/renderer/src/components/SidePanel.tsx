@@ -8,6 +8,7 @@ import type {
 } from '../../../shared/protocol'
 import type { LocalMessage } from '../App'
 import { ToolCard } from './ToolCard'
+import { RunMood } from './RunMood'
 import { WorkspaceTray } from './WorkspaceTray'
 import { PermissionCard, type PermissionRequest } from './PermissionCard'
 import { MarkdownProse } from './Markdown'
@@ -1202,13 +1203,11 @@ export function SidePanel({
         </div>
       )}
 
-      {isAgent && agentSessionState === 'busy' && (
-        <div className="composer-progress" role="status">
-          <span className="composer-progress__bar" />
-          <span className="composer-progress__label">
-            {t('panel.generating')} · {t('panel.generatingHint')}
-          </span>
-        </div>
+      {isAgent && (
+        <RunMood
+          busy={agentSessionState === 'busy' && !aiPaused && confirms.length === 0}
+          events={agentEvents}
+        />
       )}
 
 

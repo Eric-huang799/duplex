@@ -3311,3 +3311,71 @@ button.start-engine:hover {
   color: var(--text-faint);
   font-size: 10.5px;
 }
+
+/* 运行中的办公室晨间叙事：小圆点 + 亮暗流光文字 */
+.run-mood {
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 12px 2px;
+}
+
+.run-mood__dot {
+  width: 6px;
+  height: 6px;
+  margin-top: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--accent-warm);
+  animation: run-mood-dot 1.4s ease-in-out infinite;
+}
+
+.run-mood__body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.run-mood__phrase {
+  font-size: 12.5px;
+  line-height: 1.45;
+  letter-spacing: -0.01em;
+  background: linear-gradient(
+    100deg,
+    var(--text) 15%,
+    var(--text-strong) 45%,
+    var(--text) 75%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: run-mood-shimmer 2.6s linear infinite;
+}
+
+.run-mood__meta {
+  font-size: 10px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes run-mood-shimmer {
+  0% { background-position: 120% 0; }
+  100% { background-position: -120% 0; }
+}
+
+@keyframes run-mood-dot {
+  0%, 100% { opacity: 0.35; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .run-mood__dot,
+  .run-mood__phrase {
+    animation: none;
+  }
+  .run-mood__phrase {
+    color: var(--text-dim);
+    -webkit-text-fill-color: currentColor;
+  }
+}
