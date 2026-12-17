@@ -186,6 +186,7 @@ let clientFor: EndpointInfo | null = null
 async function ensureEndpoint(): Promise<EndpointInfo> {
   const cur = readEndpoint()
   if (cur && (await ping(cur))) return cur
+  if (process.argv.includes('--check-connection')) throw new Error('Browser endpoint unavailable')
 
   const oldStartedAt = cur?.startedAt ?? null
   if (IS_PACKAGED_BRIDGE) {
@@ -273,6 +274,19 @@ async function callRemote(name: string, args: Record<string, unknown>): Promise<
 }
 
 async function main(): Promise<void> {
+  if (process.argv.includes('--check-connection')) {
+    // The local stdio tool list alone doesn't prove the HTTP endpoint works.
+    const remote = await getClient()
+    try {
+      const { tools } = await remote.listTools()
+      const available = new Set(tools.map(tool => tool.name))
+      if (!['snapshot', 'click', 'type', 'screenshot'].every(name => available.has(name))) {
+        throw new Error('Missing browser tools')
+      }
+      process.stdout.write(String(available.size))
+    } finally { await remote.close() }
+    return
+  }
   const server = new McpServer({ name: 'duplex', version: VERSION }, panelAgent === 'deepseek-harness' ? {
     instructions: 'For tasks about the current browser or browsing on behalf of the user, use the Duplex MCP tools. ' +
       'List the tabs or take a snapshot to verify the target before acting. If Duplex stops an operation or requires approval, do not repeat it through another tool.'

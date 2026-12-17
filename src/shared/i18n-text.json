@@ -230,6 +230,13 @@
     "页内查找",
     "Find in page"
   ],
+  "shortcut.allowOnce": ["AI · 允许一次", "AI · Allow once"],
+  "shortcut.allowRoundRead": ["AI · 本轮允许读取", "AI · Allow reads this turn"],
+  "shortcut.denyRequest": ["AI · 拒绝请求", "AI · Deny request"],
+  "shortcuts.keyConflict": ["键位冲突，请改键", "Conflict, rebind key"],
+  "shortcuts.permission": ["AI 授权快捷键", "AI approval shortcuts"],
+  "shortcuts.permissionHint": ["只有一张待处理的授权卡时可用。多张卡时请点击对应按钮。", "Shortcuts work for a single pending request. For multiple requests, click the intended button."],
+  "shortcutErr.permission": ["授权快捷键请使用未占用的 Ctrl、Alt 或 Command 组合键或功能键。", "Use an available Ctrl, Alt or Command combination or a function key for approvals."],
   "shortcut.togglePanel": [
     "打开 AI 面板",
     "Toggle AI panel"
@@ -728,8 +735,8 @@
     "All AI actions stopped"
   ],
   "app.stopDetail": [
-    "保留 {tasks} 项任务、终止 {killed} 个外部进程、取消 {dropped} 条外部待发消息",
-    "Held {tasks} task(s), terminated {killed} external process(es), canceled {dropped} outgoing external message(s)"
+    "保留 {tasks} 项任务、请求停止 {killed} 个外部进程、取消 {dropped} 条外部待发消息",
+    "Held {tasks} task(s), requested stops for {killed} external process(es), canceled {dropped} outgoing external message(s)"
   ],
   "app.downloadDone": [
     "下载完成：{name}",
@@ -1200,6 +1207,14 @@
     "给 AI 发消息（Enter 发送，Shift+Enter 换行）",
     "Message the AI (Enter to send, Shift+Enter for a newline)"
   ],
+  "panel.externalResumeInstruction": ["继续刚才被中断的任务。请先重新观察原目标并核实上一步是否已生效，不得重复提交。若无法核实、目标变化或要求不明确，请先询问我。以下补充要求优先。", "Continue the interrupted task. First inspect the original target and verify the previous outcome. Do not repeat a submission. Ask me if uncertain, if the target changed or if instructions are ambiguous. Any instructions below take priority."],
+  "panel.externalHeld": ["外部进程已中断。可填写新要求，点击继续后从原会话重新核对。", "Interrupted. Add any new requirements, then continue to recheck the original session."],
+  "panel.externalPaused": ["外部任务已中断。先解除急停，再从此会话继续。", "External task interrupted. Release emergency stop, then continue from this session."],
+  "panel.resumeExternal": ["继续此任务", "Continue task"],
+  "panel.stopCurrent": ["停止任务", "Stop task"],
+  "panel.stopOther": ["停止 {name}", "Stop {name}"],
+  "panel.stopFailed": ["外部进程尚未退出，请再次停止。", "The external process is still running. Try stopping it again."],
+  "panel.stopAll": ["全部急停", "Stop all"],
   "panel.stop": [
     "取消生成",
     "Cancel"
@@ -1643,22 +1658,44 @@
   "panel.transcriptEmpty": ["当前对话没有可导出的消息。", "This conversation has no messages to export."],
   "ext.browserPermission.minimal": ["最低权限模式", "Minimum permission"],
   "ext.browserPermission.read": ["读取权限模式", "Read permission"],
+  "permission.focusHint": ["选中卡片使用快捷键", "Focus for shortcuts"],
+  "ext.bridgeTitle": ["本地 MCP 连接", "Local MCP connection"],
+  "ext.bridgeTest": ["检测连接", "Test connection"],
+  "ext.bridgeReady": ["已连接 Duplex，发现 {n} 个工具。模型是否已挂载需单独验证。", "Duplex connected with {n} tools. Model integration requires a separate check."],
+  "ext.bridgeFailed": ["未能连接 Duplex 工具，请检查桥接文件与运行环境。", "Cannot reach Duplex tools. Check the bridge file and runtime."],
+  "ext.bridgeAuto": ["面板启动时自动接入。此检测仅读取工具清单，不调用模型。", "Connected on panel launch. The check lists tools without calling a model."],
+  "ext.bridgeManual": ["此客户端需另行配置 MCP。检测仅读取本地工具清单。", "Configure MCP separately in this client. The check only lists local tools."],
   "ext.browserPermission.full": ["完全权限模式", "Full browser permission"],
   "ext.browserPermission.dangerous": ["高危模式", "High-risk mode"],
   "ext.browserPermission.minimal.hint": ["网页工具逐次确认。", "Ask before each browser tool call."],
   "ext.browserPermission.read.hint": ["直接读取和截图，写入前确认。", "Read and capture pages. Ask before editing."],
-  "ext.browserPermission.full.hint": ["允许点击、输入和提交。上传文件和执行脚本仍需确认。", "Allow clicking, typing and submitting. Ask before uploading files or running scripts."],
-  "ext.browserPermission.dangerous.hint": ["限获准的标签页与站点，最多 15 分钟。可直接填写、提交及读取指定页面信息。", "Limited to the approved tab and site for up to 15 minutes. Allows filling, submitting and inspecting specific page data."],
-  "ext.dangerousConfirmTitle": ["为 {origin} 的当前标签页启用高危模式？", "Enable high-risk mode for the current tab at {origin}?"],
-  "ext.dangerousConfirmDetail": ["AI 可直接点击、填写和提交，包括可能更改站点数据的操作。文件上传、任意脚本和本机操作仍执行现有审批。授权最多持续 15 分钟，急停、关闭该标签或转到其他站点时立即失效。", "AI can click, fill and submit directly, including actions that may change site data. File uploads, arbitrary scripts and local operations still follow existing approval rules. The grant lasts up to 15 minutes and ends on emergency stop, tab closure or navigation to another site."],
+  "ext.browserPermission.full.hint": ["可直接访问网页、填写、提交及执行受限页面查询。文件上传、下载和未识别为安全的脚本仍需确认。", "Browse, fill, submit and run limited page queries directly. Confirm uploads, downloads and scripts not known to be safe."],
+  "ext.browserPermission.dangerous.hint": ["15 分钟内可跨标签页直接执行网页脚本、修改内容和提交请求。急停或到期恢复原权限。文件传输和本机命令仍需确认。", "Run page scripts, edit and submit across tabs for 15 minutes. Emergency stop or expiry restores the previous level. File transfers and local commands still require confirmation."],
+  "ext.dangerousConfirmTitle": ["为 {source} 在所有网页启用高危模式？", "Enable high-risk mode on all web pages for {source}?"],
+  "ext.dangerousConfirmDetail": ["接下来 15 分钟，该来源可在所有普通网页（含已登录和无痕标签）直接执行自定义 JavaScript，读取数据、批量修改内容、发起网络请求或提交表单。网页脚本可将页面数据发送到其他站点。文件上传工具、下载保存及本机操作仍沿用原审批。急停或到期恢复先前权限，已发出的请求无法撤回。", "For 15 minutes this source can run custom JavaScript on all HTTP(S) tabs, including signed-in and private pages. It can read and change data, send it to other sites and submit forms. Upload tools, download saving and local operations retain their approval rules. Emergency stop or expiry restores the prior level. Sent requests cannot be undone."],
   "ext.dangerousConfirmButton": ["启用高危模式", "Enable high-risk mode"],
-  "ext.dangerousNotEnabled": ["高危模式未启用。请在普通网页标签页中确认授权。", "High-risk mode is off. Confirm the grant with a web page open."],
+  "ext.dangerousNotEnabled": ["未启用高危模式，已保留原权限。", "High-risk mode was not enabled. The previous level remains active."],
   "ext.dangerousExpired": ["高危授权已失效。请重新确认权限后再执行此操作。", "The high-risk grant has expired. Confirm permissions before trying this action again."],
   "ext.dangerousFrame": ["该嵌入页面不在高危授权的站点范围内。", "This embedded page is outside the site granted high-risk access."],
   "ext.modelPlaceholder": [
     "输入模型名，回车保存",
     "Enter a model name; press Enter to save"
   ],
+  "ext.cliCheck": ["接入检测", "Connection"],
+  "ext.cliPick": ["选择 CLI 文件", "Choose CLI file"],
+  "ext.cliAuto": ["自动选择", "Auto-select"],
+  "ext.cliManual": ["手动指定", "Manual"],
+  "ext.cliRetry": ["重新检测", "Recheck"],
+  "ext.cliTest": ["测试模型（消耗额度）", "Test model (uses quota)"],
+  "ext.cliTesting": ["正在检测…", "Checking…"],
+  "ext.cliSuccess": ["模型响应正常", "Model responded"],
+  "ext.cliFailed": ["未收到模型回复", "No model response"],
+  "ext.cliLogged": ["已登录", "Signed in"],
+  "ext.cliOut": ["未登录", "Signed out"],
+  "ext.cliUnknown": ["登录状态未知", "Login unknown"],
+  "ext.cliListed": ["本地列表已收录", "In local catalog"],
+  "ext.cliUnlisted": ["本地列表未收录", "Not in local catalog"],
+  "ext.noCodex": ["未找到可用的 Codex CLI，请在接入检测中选择有效文件。", "No working Codex CLI found. Select a valid file in Connection."],
   "ext.defaultCli": [
     "默认（跟随 CLI 配置）",
     "Default (follows CLI config)"

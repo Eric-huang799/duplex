@@ -19,7 +19,7 @@ import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import os from 'node:os'
 import crypto from 'node:crypto'
-import { spawn, spawnSync } from 'node:child_process'
+import { execFile, spawn, spawnSync } from 'node:child_process'
 import { TabManager, type PageContextMenuInfo, type Tab } from './tabs'
 import { createToolbarPopup } from './toolbar-popup'
 import { BrowserDataStore } from './browser-data'
@@ -55,6 +55,7 @@ import {
   DEFAULT_SHORTCUTS,
   BROWSER_MENU_KEYS,
   bindingConflicts,
+  activeShortcuts,
   effectiveShortcuts,
   isShortcutAction,
   sameShortcut,
@@ -122,6 +123,8 @@ import {
   ensureClaudeMcpConfig,
   findAgentTool,
   getToolModel,
+  getCodexPath,
+  setCodexPath,
   listAgentTools,
   listCandidateModels,
   removeCustomAgent,
@@ -172,6 +175,8 @@ import { SiteConsentStore } from './site-consent'
 // 多 agent 仲裁实验：仅在 DUPLEX_ARBITER_EXPERIMENT=1 时启用
 import { runArbiterExperiment } from './arbiter-experiment'
 import { MultiAgentArbiter } from './multi-agent-arbiter'
+import { markAgentDownloadSource, isAgentDownloadSource, navigateAsHuman } from './agent-downloads'
+import { codexCommand, codexLogin, configuredModel, resolveCodex } from './integrations/codex-cli'
 import { StartedSessionTracker } from './integrations/session-events'
 import { openDefaultAppsSettings, registerAsCandidateBrowser } from './browser-registration'
 
@@ -393,6 +398,8 @@ async function ensureAgentAccess(
     agentMayBrowseUnlisted: true
   })
   if (verdict.decision === 'allow') return { ok: true }
+  // Full browsing permission covers site entry, never an explicit denial.
+  if (verdict.decision === 'need-consent' && ['full', 'dangerous'].includes(browserPermissionLevel(browserProfile(actor)))) return { ok: true }
   if (verdict.decision === 'need-consent' && siteConsent.isTrustedSession()) {
     const trustedOrigin = accessOrigin(targetUrl) ?? targetUrl
     logLine(`[consent] 信任模式放行 ${actor} 访问 ${trustedOrigin}（用户已在本会话选择全部放行）`)
@@ -787,9 +794,6 @@ const browserPermissionLabels = { codex: 'Codex', claude: 'Claude Code', gemini:
   [DEEPSEEK_HARNESS]: 'DeepSeek Harness' }
 const HIGH_RISK_TTL_MS = 15 * 60_000
 interface HighRiskGrant {
-  tabId: number
-  origin: string
-  contents: WebContents
   expiresAt: number
   dispose: () => void
 }
@@ -805,7 +809,7 @@ function browserProfile(caller: string): BrowserPermissionProfile {
 }
 
 function browserPermissionLevel(profile: BrowserPermissionProfile): CodexBrowserPermissionLevel {
-  return highRiskGrants.has(profile) ? 'dangerous' : browserPermissionLevels.get(profile) ?? 'minimal'
+  return highRiskGrantFor(profile) ? 'dangerous' : browserPermissionLevels.get(profile) ?? 'minimal'
 }
 
 function publishBrowserPermission(profile: BrowserPermissionProfile): void {
@@ -822,52 +826,35 @@ function revokeHighRisk(profile: BrowserPermissionProfile): void {
   publishBrowserPermission(profile)
 }
 
-function highRiskGrantFor(profile: BrowserPermissionProfile, tabId: number | undefined,
-  currentUrl: string | undefined, destination: string | undefined): HighRiskGrant | undefined {
+function highRiskGrantFor(profile: BrowserPermissionProfile): HighRiskGrant | undefined {
   const grant = highRiskGrants.get(profile)
-  if (!grant || grant.tabId !== tabId || grant.contents.isDestroyed() || Date.now() >= grant.expiresAt ||
-      accessOrigin(currentUrl) !== grant.origin || (destination && accessOrigin(destination) !== grant.origin)) return
-  return grant
+  return grant && Date.now() < grant.expiresAt ? grant : undefined
 }
 
 async function enableHighRisk(profile: BrowserPermissionProfile): Promise<boolean> {
   if (!win || win.isDestroyed() || isAiPaused() || pendingHighRisk.has(profile)) return false
-  const tabId = tabs?.activeId
-  const contents = activePageWebContents()
-  const url = contents?.getURL()
-  const origin = accessOrigin(url)
-  if (tabId == null || !contents || !origin) return false
+  const source = profile === 'builtin' ? mt('panel.builtin')
+    : profile === 'external' ? mt('ext.sharedBrowserPermission') : browserPermissionLabels[profile]
   const epoch = highRiskEpoch
   pendingHighRisk.add(profile)
   try {
     const { response } = await dialog.showMessageBox(win, {
       type: 'warning',
       title: mt('ext.browserPermission.dangerous'),
-      message: mt('ext.dangerousConfirmTitle', { origin }),
+      message: mt('ext.dangerousConfirmTitle', { source }),
       detail: mt('ext.dangerousConfirmDetail'),
       buttons: [mt('common.cancel'), mt('ext.dangerousConfirmButton')],
       defaultId: 0,
       cancelId: 0,
       noLink: true
     })
-    if (response !== 1 || highRiskEpoch !== epoch || isAiPaused() || tabs?.activeId !== tabId ||
-        contents.isDestroyed() || contents.getURL() !== url) return false
+    if (response !== 1 || highRiskEpoch !== epoch || isAiPaused()) return false
     revokeHighRisk(profile)
-    const revoke = (): void => revokeHighRisk(profile)
-    const onNavigate = (_event: unknown, nextUrl: string): void => {
-      if (accessOrigin(nextUrl) !== origin) revoke()
-    }
-    const timer = setTimeout(revoke, HIGH_RISK_TTL_MS)
+    const timer = setTimeout(() => revokeHighRisk(profile), HIGH_RISK_TTL_MS)
     timer.unref()
-    contents.on('did-navigate', onNavigate)
-    contents.once('destroyed', revoke)
     highRiskGrants.set(profile, {
-      tabId, contents, origin, expiresAt: Date.now() + HIGH_RISK_TTL_MS,
-      dispose: () => {
-        clearTimeout(timer)
-        contents.removeListener('did-navigate', onNavigate)
-        contents.removeListener('destroyed', revoke)
-      }
+      expiresAt: Date.now() + HIGH_RISK_TTL_MS,
+      dispose: () => clearTimeout(timer)
     })
     panelCodexReadGrants.clear()
     publishBrowserPermission(profile)
@@ -1010,9 +997,13 @@ let mirrorSource: 'opencode' | 'external' = 'opencode'
 let currentExternalSession: { toolId: string; kind: string; sessionId: string; file: string; title?: string } | null =
   null
 
-function externalState(): { toolId: string; sessionId: string; file: string; title: string } | null {
+// In-memory only. Never replay a stopped prompt when the global gate reopens.
+const interruptedSessions = new Set<string>()
+function externalKey(toolId: string, sessionId: string): string { return JSON.stringify([toolId, sessionId]) }
+function externalState(): import('../shared/protocol').ExternalSessionState | null {
   const cur = currentExternalSession
-  return cur ? { toolId: cur.toolId, sessionId: cur.sessionId, file: cur.file, title: cur.title ?? '' } : null
+  return cur ? { toolId: cur.toolId, sessionId: cur.sessionId, file: cur.file, title: cur.title ?? '',
+    interrupted: interruptedSessions.has(externalKey(cur.toolId, cur.sessionId)) } : null
 }
 function emitExternalState(): void { win?.webContents.send('external:state', externalState()) }
 let externalSelectionSeq = 0
@@ -1058,6 +1049,7 @@ function externalEvent(o: Record<string, unknown>): Record<string, unknown> {
 }
 
 function transcriptToMirrorEvent(m: TranscriptMessage, sessionID: string): Record<string, unknown> {
+  if (m.error) return externalEvent({ kind: 'session', status: 'error', sessionID, error: m.text, ts: m.ts })
   return externalEvent({
     kind: 'text',
     sessionID,
@@ -1319,6 +1311,7 @@ function openExternalSession(
 
 /** A spawned external-agent child plus the state needed to explain failures. */
 interface LiveChild {
+  resumeKey?: string
   startup?: StartedSessionTracker
   child: ReturnType<typeof spawn>
   toolId: string
@@ -1337,9 +1330,12 @@ interface LiveChild {
 /** Live child processes spawned for external sessions (killed on quit). */
 const liveChildren = new Set<LiveChild>()
 let startSessionCancelled = false
+let startSessionBusy = false
+let startingCustomTool: { id: string; controller: AbortController } | undefined
+let codexStopSeq = 0
 
 function broadcastChildren(): void {
-  win?.webContents.send('agents:children', liveChildren.size)
+  win?.webContents.send('agents:children', liveChildren.size, Array.from(liveChildren, entry => entry.toolId))
 }
 
 /** Track a spawned child: stderr ring buffer, exit/error state, set bookkeeping. */
@@ -1367,13 +1363,15 @@ function trackChild(child: ReturnType<typeof spawn>, toolId: string, kind?: stri
   child.stderr?.on('data', (d: Buffer) => {
     entry.stderrTail = (entry.stderrTail + d.toString('utf8')).slice(-2048)
   })
-  child.stdout?.on('data', (d: Buffer) => entry.startup?.feed(d.toString('utf8')))
+  child.stdout?.setEncoding('utf8').on('data', (data: string) => entry.startup?.feed(data))
   child.on('error', (e: Error) => {
     entry.spawnError = e?.message ?? String(e)
+    // A failed kill can emit 'error' while the child is still alive.
+    if (child.pid && child.exitCode == null && child.signalCode == null) return
     entry.exited = true
     finish()
   })
-  child.on('exit', (code) => {
+  child.on(kind === 'codex' ? 'close' : 'exit', (code: number | null) => {
     entry.exited = true
     entry.exitCode = code
     finish()
@@ -1383,8 +1381,24 @@ function trackChild(child: ReturnType<typeof spawn>, toolId: string, kind?: stri
   return entry
 }
 
+// Prefer the persistent task_complete error. Older CLIs and early failures
+// may only emit turn.failed on stdout or a nonzero exit.
+function watchCodexExit(live: LiveChild, session: NonNullable<typeof currentExternalSession>): void {
+  const check = (): void => {
+    if (live.killed || live.spawnError || live.exitCode === 0 || currentExternalSession !== session || currentPanelMode !== 'external') return
+    const last = readCodexSession(session.file).at(-1)
+    if (last?.error && (!live.startup?.failure || last.text === live.startup.failure)) return
+    const error = live.startup?.failure || mt('app.processExited', { code: live.exitCode ?? '?', stderr: stderrSummary(live) })
+    win?.webContents.send('mirror:event', externalEvent({ kind: 'session', status: 'error',
+      sessionID: session.toolId + ':' + session.sessionId, error, ts: Date.now() }))
+  }
+  if (live.exited) check()
+  else live.child.once('close', check)
+}
+
 /** Last non-empty stderr line, appended to failure messages when present. */
 function stderrSummary(entry: LiveChild): string {
+  if (entry.startup?.failure) return mt('app.lastOutput', { text: entry.startup.failure })
   const lines = entry.stderrTail
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -1397,7 +1411,9 @@ function stderrSummary(entry: LiveChild): string {
 function killChildTree(child: ReturnType<typeof spawn>): void {
   try {
     if (process.platform === 'win32' && child.pid) {
-      spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+      const result = spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'],
+        { stdio: 'ignore', windowsHide: true, timeout: 2500 })
+      if (result.status !== 0) logLine('[agents] taskkill failed, awaiting process exit')
     } else {
       child.kill('SIGKILL')
     }
@@ -1416,16 +1432,32 @@ function killChildTree(child: ReturnType<typeof spawn>): void {
  * (emergency stop).
  */
 function stopExternalChildren(toolId?: string): number {
+  if (!toolId || toolId === 'codex') codexStopSeq++
   if (!toolId) startSessionCancelled = true
+  if (startingCustomTool && (!toolId || toolId === startingCustomTool.id)) startingCustomTool.controller.abort()
+  if (toolId) {
+    const matchesOwner = (owner: string): boolean =>
+      (owner.startsWith(PANEL_CODEX_CALLER_PREFIX) || owner.startsWith(PANEL_AGENT_CALLER_PREFIX)) &&
+      browserProfile(owner) === toolId
+    abortOperation({ matchesOwner })
+    for (const { owner } of pendingConfirms.values()) {
+      if (matchesOwner(owner)) denyAllPendingConfirms(owner)
+    }
+    for (const caller of panelCodexReadGrants) {
+      if (matchesOwner(caller)) panelCodexReadGrants.delete(caller)
+    }
+  }
   let killed = 0
   for (const entry of [...liveChildren]) {
     if (toolId && entry.toolId !== toolId) continue
     entry.killed = true
+    if (entry.resumeKey) interruptedSessions.add(entry.resumeKey)
     killChildTree(entry.child)
-    liveChildren.delete(entry)
+    // Only trackChild's exit/close callback can release this slot.
     killed++
   }
   broadcastChildren()
+  emitExternalState()
   return killed
 }
 
@@ -1506,18 +1538,27 @@ function denyAllPendingConfirms(owner?: string): number {
  * the MCP server through -c flags and Claude Code through a temporary
  * --mcp-config file, so standalone sessions cannot discover Duplex at all.
  */
+function browserBridgeRuntime(): { command: string; electron: boolean } {
+  const name = process.platform === 'win32' ? 'node.exe' : 'node'
+  const node = (process.env.PATH ?? '').split(path.delimiter).filter(path.isAbsolute)
+    .map(directory => path.join(directory, name)).find(file => fs.existsSync(file))
+  return node ? { command: node, electron: false } : { command: process.execPath, electron: true }
+}
+
 function duplexLaunchOptions(kind: string): {
+  bridgeRuntime: ReturnType<typeof browserBridgeRuntime>
   bridgePath: string
   dataDir?: string
   claudeMcpConfigPath?: string
 } {
   const bridgePath = bridgeCjsPath()
   const dataDir = process.env['DUPLEX_DATA_DIR'] || undefined
+  const bridgeRuntime = browserBridgeRuntime()
   return {
-    bridgePath,
+    bridgePath, bridgeRuntime,
     dataDir,
     claudeMcpConfigPath:
-      kind === 'claude' ? ensureClaudeMcpConfig(bridgePath, dataDir) : undefined
+      kind === 'claude' ? ensureClaudeMcpConfig(bridgePath, dataDir, bridgeRuntime) : undefined
   }
 }
 
@@ -1538,6 +1579,7 @@ function launchHarnessTurn(message: string, resume?: { id: string; cwd: string }
     child = spawn(plan.file, plan.args, { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
   } catch { return Promise.resolve({ ok: false, error: mt('app.toolUnavailable', { name: 'DeepSeek Harness' }) }) }
   const live = trackChild(child, DEEPSEEK_HARNESS)
+  if (resume) live.resumeKey = externalKey(DEEPSEEK_HARNESS, resume.id)
   if (!child.stdin || !child.stdout) {
     killChildTree(child)
     return Promise.resolve({ ok: false, error: mt('app.toolUnavailable', { name: 'DeepSeek Harness' }) })
@@ -1553,6 +1595,8 @@ function launchHarnessTurn(message: string, resume?: { id: string; cwd: string }
       }, authorization.signal),
       onOpen: id => {
         if (live.killed || isAiPaused()) throw new Error(mt('app.cancelledStop'))
+        live.resumeKey = externalKey(DEEPSEEK_HARNESS, id)
+        if (interruptedSessions.delete(live.resumeKey)) emitExternalState()
         if (!resume && selection === externalSelectionSeq) {
           const file = listHarnessSessions(root, id)[0]?.file
           if (!file) throw new Error(mt('app.sessionDirMissing'))
@@ -1578,9 +1622,13 @@ function launchHarnessTurn(message: string, resume?: { id: string; cwd: string }
 function startExternalSessionSpawn(
   tool: { id?: string; kind: string; command?: string },
   message: string,
-  model?: string
+  model?: string,
+  codexPath?: string
 ): { ok: true; live: LiveChild } | { ok: false; error: string } {
-  const plan = buildStartPlan(tool as never, message, model, duplexLaunchOptions(tool.kind))
+  let plan: ReturnType<typeof buildStartPlan>
+  try {
+    plan = buildStartPlan(tool as never, message, model, { ...duplexLaunchOptions(tool.kind), codexPath })
+  } catch (e) { return { ok: false, error: (e as Error).message } }
   if ('error' in plan) return { ok: false, error: plan.error }
   let child: ReturnType<typeof spawn>
   try {
@@ -1614,28 +1662,27 @@ function resumeExternalSessionSpawn(
   cwdHint: string,
   message: string,
   sessionID: string,
-  model?: string
+  model?: string,
+  codexPath?: string
 ): { ok: true; live: LiveChild } | { ok: false; error: string } {
-  const plan = buildResumePlan(
-    tool as never,
-    cliSessionId,
-    cwdHint,
-    model,
-    duplexLaunchOptions(tool.kind)
-  )
+  let plan: ReturnType<typeof buildResumePlan>
+  try {
+    plan = buildResumePlan(tool as never, cliSessionId, cwdHint, model, { ...duplexLaunchOptions(tool.kind), codexPath })
+  } catch (e) { return { ok: false, error: (e as Error).message } }
   if ('error' in plan) return { ok: false, error: plan.error }
   let child: ReturnType<typeof spawn>
   try {
     child = spawn(plan.file, plan.args, {
       cwd: plan.cwd,
       windowsHide: true,
-      stdio: ['pipe', 'ignore', 'pipe'],
+      stdio: ['pipe', tool.kind === 'codex' ? 'pipe' : 'ignore', 'pipe'],
       env: duplexShimEnv(ensureOpenShim(), { ...process.env, DUPLEX_PANEL_AGENT: tool.kind })
     })
   } catch (e) {
     return { ok: false, error: `启动失败：${(e as Error)?.message ?? String(e)}` }
   }
-  const live = trackChild(child, tool.id ?? tool.kind)
+  const live = trackChild(child, tool.id ?? tool.kind, tool.kind === 'codex' ? tool.kind : undefined)
+  if (tool.kind === 'codex' && currentExternalSession) watchCodexExit(live, currentExternalSession)
   const toolLabel =
     tool.kind === 'codex' ? 'Codex' : tool.kind === 'claude' ? 'Claude Code' : tool.kind
   child.on('error', (e: Error) => {
@@ -1654,7 +1701,7 @@ function resumeExternalSessionSpawn(
   })
   child.on('exit', (code) => {
     const detail = live.stderrTail.trim()
-    if (code !== 0 && detail) {
+    if (!live.killed && tool.kind !== 'codex' && code !== 0 && detail) {
       win?.webContents.send(
         'mirror:event',
         externalEvent({
@@ -1681,11 +1728,11 @@ function resumeExternalSessionSpawn(
  * Resume the currently open external session with a message (used by the
  * panel's composer AND by page annotations delivered in external mode).
  */
-function sendToCurrentExternalSession(
+async function sendToCurrentExternalSession(
   toolId: string,
   message: string,
-  opts?: { expectedSessionId?: string }
-): { ok: boolean; error?: string } | Promise<{ ok: boolean; error?: string }> {
+  opts?: { expectedSessionId?: string; resume?: boolean }
+): Promise<{ ok: boolean; error?: string }> {
   const tool = findAgentTool(String(toolId))
   if (!tool) return { ok: false, error: mt('app.toolMissing') }
   const cur = currentExternalSession
@@ -1693,7 +1740,12 @@ function sendToCurrentExternalSession(
     return { ok: false, error: mt('app.openSessionFirst') }
   }
   if (opts?.expectedSessionId && cur.sessionId !== opts.expectedSessionId) return { ok: false, error: mt('app.annotationSessionSwitched') }
-  const msg = String(message ?? '').trim()
+  const key = externalKey(cur.toolId, cur.sessionId)
+  if (opts?.resume && (opts.expectedSessionId !== cur.sessionId || !interruptedSessions.has(key))) {
+    return { ok: false, error: mt('app.annotationSessionSwitched') }
+  }
+  const input = String(message ?? '').trim()
+  const msg = opts?.resume ? mt('panel.externalResumeInstruction') + (input ? '\n' + input : '') : input
   if (!msg) return { ok: false, error: mt('app.messageEmpty') }
   if (liveChildren.size > 0) {
     return { ok: false, error: mt('app.taskRunning') }
@@ -1706,6 +1758,15 @@ function sendToCurrentExternalSession(
       return launchHarnessTurn(msg, { id: header.id, cwd: header.cwd })
     } catch { return { ok: false, error: mt('app.invalidPath') } }
   }
+  let codexPath: string | undefined
+  if (tool.kind === 'codex') {
+    const stop = codexStopSeq
+    const binary = await resolveCodex(getCodexPath())
+    if (!binary) return { ok: false, error: mt('ext.noCodex') }
+    if (stop !== codexStopSeq || isAiPaused() || currentExternalSession !== cur) return { ok: false, error: mt('app.cancelledStop') }
+    if (startSessionBusy || liveChildren.size) return { ok: false, error: mt('app.taskRunning') }
+    codexPath = binary.file
+  }
   const meta = readSessionMeta(tool.kind, cur.file)
   const cliSessionId = meta.cliSessionId ?? path.basename(cur.file, '.jsonl')
   const spawnResult = resumeExternalSessionSpawn(
@@ -1714,9 +1775,18 @@ function sendToCurrentExternalSession(
     meta.cwd ?? '',
     msg,
     `${cur.toolId}:${cur.sessionId}`,
-    getToolModel(tool.id)
+    getToolModel(tool.id), codexPath
   )
   if (!spawnResult.ok) return { ok: false, error: spawnResult.error }
+  const { live } = spawnResult
+  live.resumeKey = key
+  if (interruptedSessions.delete(key)) {
+    emitExternalState()
+    live.child.once('error', () => {
+      interruptedSessions.add(key)
+      emitExternalState()
+    })
+  }
   // optimistic echo — only after the spawn succeeded
   pendingUserEcho = { text: msg, since: Date.now() }
   win?.webContents.send(
@@ -1844,7 +1914,7 @@ async function start(): Promise<void> {
     (rows) => {
       if (win && !win.isDestroyed()) win.webContents.send('downloads:update', rows)
     },
-    (contents) => Array.from(highRiskGrants.values()).some(grant => grant.contents === contents) ||
+    (contents) => isAgentDownloadSource(contents) ||
       loadSettings().confirmBeforeDownload,
     // 跨重启续传：Chromium 的 resume() 出了进程就失效，这里自己记半成品
     new PartialDownloadStore(cobrowseDir())
@@ -2049,8 +2119,10 @@ async function start(): Promise<void> {
         (name === 'navigate' || name === 'new_tab') && resolvedTarget ? resolvedTarget : tabUrlOf(tabId)
       const profile = browserProfile(caller)
       const destination = name === 'navigate' || name === 'new_tab' ? resolvedTarget : undefined
-      const grant = name === 'search' || name === 'history' ? undefined
-        : highRiskGrantFor(profile, tabId, startingUrl, destination)
+      // High risk covers this provider across tabs. Only HTTP(S) documents
+      // may use the extra script privilege. Other pages retain normal prompts.
+      const grant = name !== 'evaluate' || /^https?:\/\//i.test(startingUrl ?? '')
+        ? highRiskGrantFor(profile) : undefined
       const elevated = grant != null && automaticallyAllowsCodexTool('dangerous', name, args) &&
         !automaticallyAllowsCodexTool(browserPermissionLevels.get(profile) ?? 'minimal', name, args)
       if (!await approveBrowserCall(name, args, ac.signal, tabId, startingUrl, resolvedTarget, elevated)) return browserApprovalDenied()
@@ -2090,27 +2162,30 @@ async function start(): Promise<void> {
           verifyTarget()
           const toolArgs = tabId == null ? args : { ...args, tabId }
           const verifyElevation = (): void => {
-            if (grant && highRiskGrantFor(profile, tabId, contents?.getURL(), destination) !== grant) {
+            if (grant && highRiskGrantFor(profile) !== grant) {
               throw new Error(mt('ext.dangerousExpired'))
             }
           }
           const authorizeElevatedFrame = elevated && grant ? async (url: string): Promise<void> => {
             verifyElevation()
-            if (accessOrigin(url) !== grant.origin) throw new Error(mt('ext.dangerousFrame'))
             const access = await ensureAgentAccess(url, caller)
             if (!access.ok) throw new Error(access.error)
             verifyTarget()
             verifyElevation()
           } : undefined
-          if (elevated) {
-            verifyElevation()
-            const expression = name === 'evaluate' ? browserInspectionExpression(args.script) : undefined
-            if (expression && contents) {
-              const value: unknown = await contents.executeJavaScriptInIsolatedWorld(1001, [{ code: expression }])
-              verifyTarget()
-              verifyElevation()
-              return { content: [{ type: 'text' as const, text: JSON.stringify(value) ?? 'returned undefined' }] }
-            }
+          if (elevated) verifyElevation()
+          // Automatic inspection must never fall through to raw page JavaScript,
+          // even when permission changes while waiting for the tab.
+          const expression = name === 'evaluate' ? browserInspectionExpression(args.script) : undefined
+          if (expression) {
+            if (!contents) throw new Error(mt('app.invalidPath'))
+            const value: unknown = await contents.executeJavaScriptInIsolatedWorld(1001, [{ code: expression }])
+            verifyTarget()
+            if (elevated) verifyElevation()
+            return { content: [{ type: 'text' as const, text: JSON.stringify(value) ?? 'returned undefined' }] }
+          }
+          if (contents && mutates && !['close_tab', 'switch_tab', 'annotation_mode', 'get_console'].includes(name)) {
+            markAgentDownloadSource(contents)
           }
           if (name !== 'screenshot' || !options?.forwardScreenshotPixels || !contents) {
             if (name === 'switch_tab' && tabs?.activeId !== tabId &&
@@ -2834,7 +2909,18 @@ function createWindow(): void {
     // 隐身标签用各自的内存分区：挂同一套策略，但规则不落盘
     (ses) => {
       attachPermissionHandlers(ses, true)
+      downloads.attachPrivateSession(ses)
       attachAdblock(ses)
+    },
+    (action, repeat) => {
+      if (!pendingConfirms.size || !win?.isFocused() || isAiPaused()) return false
+      // Page key events may also originate from the AI keyboard tool.
+      if (repeat || foregroundInput.active || pendingConfirms.size !== 1) return true
+      const [id, request] = [...pendingConfirms][0]
+      if (action !== 'allowRoundRead' || request.allowRoundRead) {
+        win.webContents.send('browser:shortcut', action, id)
+      }
+      return true
     }
   )
   attachPermissionHandlers(session.defaultSession)
@@ -2850,7 +2936,7 @@ function createWindow(): void {
   restoringBrowserSession = false
   browserSession.update(tabs.list(), tabs.activeId)
   win.on('close', () => { browserSession.update(tabs?.list() ?? [], tabs?.activeId ?? null); browserSession.flushNow(); browserData.flushNow() })
-  tabs.setShortcuts(effectiveShortcuts(loadSettings().shortcuts))
+  tabs.setShortcuts(activeShortcuts(loadSettings().shortcuts, loadSettings().emergencyStopKeys, process.platform))
   // FB-001: route CLI-opened pages to Duplex.
   // (a) a URL passed on the command line (Duplex launched as the browser)
   const startupUrl = extractHttpUrl(process.argv)
@@ -3520,7 +3606,7 @@ function setupIpc(): void {
         if (current && !current.settings) {
           prepareHumanNavigation(current)
           tabs.setActive(current.id)
-          void current.view.webContents.loadURL(url).catch(() => undefined)
+          void navigateAsHuman(current.view.webContents, url).catch(() => undefined)
         } else tabs.createTab(url)
         closeFavorites()
         return { ok: true }
@@ -3899,7 +3985,7 @@ function setupIpc(): void {
                 url =
                   addr.kind === 'url' ? addr.url : searchUrl(addr.query, loadSettings().searchEngine)
               }
-              void tab.view.webContents.loadURL(url)
+              void navigateAsHuman(tab.view.webContents, url).catch(() => undefined)
             }
             break
           }
@@ -4096,7 +4182,7 @@ function setupIpc(): void {
   const browserMenuState = (): BrowserMenuState => {
     const page = activePageWebContents()
     const config = loadSettings()
-    const shortcuts = effectiveShortcuts(config.shortcuts)
+    const shortcuts = activeShortcuts(config.shortcuts, config.emergencyStopKeys, process.platform)
     const availableKey = (binding: string): string =>
       bindingConflicts(binding, shortcuts, { platform: process.platform }) ||
       config.emergencyStopKeys.some(key => sameShortcut(key, binding, process.platform)) ? '' : binding
@@ -4928,7 +5014,66 @@ function setupIpc(): void {
     }
   })
 
-  ipcMain.handle('agents:list', () => listAgentTools())
+  ipcMain.handle('agents:list', async () => {
+    const tools = listAgentTools()
+    const codex = tools.find(tool => tool.kind === 'codex')
+    if (codex && !codex.available) codex.available = !!await resolveCodex(getCodexPath())
+    return tools
+  })
+
+  ipcMain.handle('agents:check-bridge', (event) => {
+    if (event.sender !== win?.webContents) return { ok: false }
+    const { command, electron } = browserBridgeRuntime()
+    return new Promise(resolve => {
+      execFile(command, [bridgeCjsPath(), '--check-connection'], {
+        windowsHide: true, timeout: 10000, maxBuffer: 8192, encoding: 'utf8',
+        env: { ...process.env, ...(electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) }
+      }, (error, stdout) => {
+        const count = Number(stdout.trim())
+        resolve(!error && Number.isSafeInteger(count) && count > 0 ? { ok: true, count } : { ok: false })
+      })
+    })
+  })
+  ipcMain.handle('agents:codex-cli', async (event, action: string) => {
+    if (!win || event.sender !== win.webContents || !['check', 'pick', 'auto', 'test'].includes(action)) return null
+    const stop = codexStopSeq
+    let file = getCodexPath()
+    if (action === 'pick') {
+      const selected = await dialog.showOpenDialog(win, {
+        properties: ['openFile'],
+        filters: process.platform === 'win32' ? [{ name: 'Codex CLI', extensions: ['exe', 'cmd', 'bat'] }] : []
+      })
+      if (selected.canceled || !selected.filePaths[0]) return null
+      file = selected.filePaths[0]
+    }
+    if (action === 'auto') file = ''
+    const binary = await resolveCodex(file, true)
+    if (action === 'pick' && !binary) throw new Error(mt('ext.noCodex'))
+    if (action === 'pick' || action === 'auto') setCodexPath(file)
+    const selectedModel = getToolModel('codex')
+    const model = selectedModel || configuredModel()
+    let test: string | undefined
+    if (action === 'test' && binary) {
+      if (isAiPaused() || stop !== codexStopSeq) throw new Error(mt('app.aiPausedBanner'))
+      if (liveChildren.size || startSessionBusy) throw new Error(mt('app.taskRunning'))
+      const cmd = codexCommand(binary.file, ['exec', '--ephemeral', '--json', '--skip-git-repo-check',
+        '--sandbox', 'read-only', ...(selectedModel ? ['-m', selectedModel] : []), '-'])
+      const child = spawn(cmd.file, cmd.args, { cwd: os.tmpdir(), windowsHide: true, stdio: 'pipe' })
+      const live = trackChild(child, 'codex', 'codex')
+      child.stdin?.on('error', () => undefined)
+      child.stdin?.end('Reply only OK. Do not use tools.')
+      const timer = setTimeout(() => { live.killed = true; killChildTree(child) }, 45000)
+      await new Promise<void>(resolve => child.once('close', () => resolve()))
+      clearTimeout(timer)
+      test = live.killed ? mt('app.processStopped') : live.spawnError || live.startup?.failure ||
+        (live.exitCode === 0 && live.startup?.replied ? '' : mt('ext.cliFailed') + stderrSummary(live))
+    }
+    return {
+      file: binary?.file || file, version: binary?.version || '', manual: !!file,
+      test, login: binary ? await codexLogin(binary.file) : null, model,
+      listed: !!model && listCandidateModels({ kind: 'codex' }).some(item => item.id === model)
+    }
+  })
 
   ipcMain.handle(
     'agents:add',
@@ -4958,8 +5103,8 @@ function setupIpc(): void {
     return openExternalSession(tool, String(sessionId), String(filePath ?? ''))
   })
 
-  ipcMain.handle('agents:session-send', (_e, toolId: string, message: string) =>
-    sendToCurrentExternalSession(String(toolId), String(message ?? ''))
+  ipcMain.handle('agents:session-send', (_e, toolId: string, message: string, expectedSessionId?: string, resume?: boolean) =>
+    sendToCurrentExternalSession(String(toolId), String(message ?? ''), { expectedSessionId, resume })
   )
 
   ipcMain.handle('agents:browser-permission-get', (event, profile: unknown) =>
@@ -4998,7 +5143,6 @@ function setupIpc(): void {
     return syncModelToGlobal(tool, model)
   })
 
-  let startSessionBusy = false
   ipcMain.handle('agents:start-session', async (_e, toolId: string, message: string) => {
     if (startSessionBusy || liveChildren.size > 0) {
       return { ok: false, error: mt('app.taskRunning') }
@@ -5007,7 +5151,7 @@ function setupIpc(): void {
     startSessionCancelled = false
     const tool = findAgentTool(String(toolId))
     if (!tool) return { ok: false, error: mt('app.toolMissing') }
-    if (!tool.available) return { ok: false, error: mt('app.toolUnavailable', { name: tool.name }) }
+    if (!tool.available && tool.kind !== 'codex') return { ok: false, error: mt('app.toolUnavailable', { name: tool.name }) }
     if (tool.kind === DEEPSEEK_HARNESS) {
       const prompt = String(message ?? '').trim()
       return prompt ? launchHarnessTurn(prompt) : { ok: false, error: mt('app.messageEmpty') }
@@ -5020,15 +5164,17 @@ function setupIpc(): void {
     startSessionBusy = true
     const selectionAtStart = externalSelectionSeq
     try {
-    if (tool.kind === 'custom') {
-      // custom commands run whatever the user configured — confirm exact plan
-      const approved = await confirmScript({
-        command: `${probe.file} ${probe.args.join(' ')}`,
-        cwd: probe.cwd,
-        skill: mt('app.startCustomTool')
-      })
-      if (!approved) return { ok: false, error: mt('app.userRejected') }
-    }
+      if (tool.kind === 'custom') {
+        const controller = new AbortController()
+        startingCustomTool = { id: tool.id, controller }
+        const approved = await confirmScript({
+          command: [probe.file, ...probe.args].join(' '),
+          cwd: probe.cwd,
+          skill: mt('app.startCustomTool')
+        }, controller.signal)
+        if (controller.signal.aborted) return { ok: false, error: mt('app.processStopped') }
+        if (!approved) return { ok: false, error: mt('app.userRejected') }
+      }
       const listFn =
         tool.kind === 'codex'
           ? listCodexSessions
@@ -5039,7 +5185,14 @@ function setupIpc(): void {
               : listCustomSessions
       const existingIds = new Set(listFn(tool.sessionsDir).map(s => s.id))
       const before = Date.now()
-      const spawnResult = startExternalSessionSpawn(tool, msg, getToolModel(tool.id))
+      const stop = codexStopSeq
+      const binary = tool.kind === 'codex' ? await resolveCodex(getCodexPath()) : undefined
+      if (tool.kind === 'codex') {
+        if (!binary) return { ok: false, error: mt('ext.noCodex') }
+        if (stop !== codexStopSeq || isAiPaused() || selectionAtStart !== externalSelectionSeq) return { ok: false, error: mt('app.cancelledStop') }
+        if (liveChildren.size) return { ok: false, error: mt('app.taskRunning') }
+      }
+      const spawnResult = startExternalSessionSpawn(tool, msg, getToolModel(tool.id), binary?.file)
       if (!spawnResult.ok) return spawnResult
       const live = spawnResult.live
       // Async polling (never blocks the main process between iterations; the
@@ -5075,11 +5228,14 @@ function setupIpc(): void {
         }
         if (candidates.length === 1) {
           const created = candidates[0]
+          if (tool.kind === 'codex' || tool.kind === 'claude') live.resumeKey = externalKey(tool.id, created.id)
           if (externalSelectionSeq !== selectionAtStart) {
             logLine(`[agents:start] created ${tool.id}:${created.id}; later user selection preserved`)
             return { ok: true, title: created.title }
           }
-          return openExternalSession(tool, created.id, created.file)
+          const result = openExternalSession(tool, created.id, created.file)
+          if (result.ok && tool.kind === 'codex' && currentExternalSession) watchCodexExit(live, currentExternalSession)
+          return result
         }
         if (live.spawnError) {
           return { ok: false, error: mt('app.startFailed', { err: live.spawnError + stderrSummary(live) }) }
@@ -5099,14 +5255,20 @@ function setupIpc(): void {
         error: mt('app.startTimeout', { stderr: stderrSummary(live) })
       }
     } finally {
+      startingCustomTool = undefined
       startSessionBusy = false
     }
   })
 
-  ipcMain.handle('agents:stop', (_e, toolId?: string) => ({
-    ok: true,
-    killed: stopExternalChildren(typeof toolId === 'string' && toolId ? toolId : undefined)
-  }))
+  ipcMain.handle('agents:children-get', () => Array.from(liveChildren, entry => entry.toolId))
+  ipcMain.handle('agents:stop', async (e, toolId?: string) => {
+    if (e.sender !== win?.webContents) return { ok: false, killed: 0 }
+    const targets = [...liveChildren].filter(entry => !toolId || entry.toolId === toolId)
+    stopExternalChildren(toolId)
+    await Promise.race([Promise.all(targets.map(entry => entry.settled)), new Promise(resolve => setTimeout(resolve, 3000))])
+    const killed = targets.filter(entry => entry.exited).length
+    return { ok: killed === targets.length, killed }
+  })
 
   ipcMain.handle('agents:session-close', () => {
     externalSelectionSeq++
@@ -5137,7 +5299,7 @@ function setupIpc(): void {
   })
 
   ipcMain.handle('shortcuts:get', () => ({
-    shortcuts: effectiveShortcuts(loadSettings().shortcuts),
+    shortcuts: activeShortcuts(loadSettings().shortcuts, loadSettings().emergencyStopKeys, process.platform),
     defaults: { ...DEFAULT_SHORTCUTS }
   }))
 
@@ -5180,7 +5342,7 @@ function setupIpc(): void {
 
   ipcMain.handle('emergency:keys-set', (_e, keys: unknown) => {
     const list: string[] = []
-    const shortcutsMap = effectiveShortcuts(loadSettings().shortcuts)
+    const shortcutsMap = activeShortcuts(loadSettings().shortcuts, loadSettings().emergencyStopKeys, process.platform)
     for (const k of Array.isArray(keys) ? keys : []) {
       if (typeof k !== 'string' || k.length === 0 || k.length > 32) continue
       const v = validateBinding(k)

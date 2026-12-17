@@ -1659,9 +1659,9 @@ body {
   margin-left: 0;
 }
 
-.permission-card.pending:focus-visible {
+.permission-card.pending:focus-within {
   outline: 2px solid var(--accent-border);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 
 .permission-cwd {
@@ -1691,6 +1691,15 @@ body {
   cursor: pointer;
   transition: background 150ms ease, border-color 150ms ease;
 }
+
+.permission-btn kbd {
+  display: block;
+  margin-top: 2px;
+  font: 10px/1.3 ui-monospace, Consolas, monospace;
+  opacity: .85;
+}
+.permission-actions:has(kbd) .permission-hint { flex-basis: 100%; }
+.permission-actions:has(kbd) .permission-btn { padding: 5px 8px; }
 
 .permission-btn:hover {
   background: var(--bg-btn-hover);
@@ -1921,7 +1930,11 @@ body {
   cursor: default;
 }
 
+.composer .send-btn { min-height: 36px; padding: 0 10px; }
+.send-btn.stop::before { content: ''; display: inline-block; width: 9px; height: 9px; margin-right: 6px; background: currentColor; border-radius: 1px; }
 .send-btn.stop {
+  flex-shrink: 0;
+  min-height: 30px;
   background: var(--err);
   color: #fff;
 }
@@ -2411,6 +2424,17 @@ body {
   padding: 3px 6px;
   cursor: pointer;
 }
+.external-hint.codex-cli {
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+  font-size: 12px;
+  max-height: 32vh;
+  overflow-y: auto;
+}
+.codex-cli strong { color: var(--text); }
+.codex-cli-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.codex-cli-actions .model-sync { padding: 4px 7px; }
+
 .external-hint {
   padding: 6px 12px;
   font-size: 11px;

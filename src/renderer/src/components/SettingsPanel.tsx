@@ -295,6 +295,7 @@ export function SettingsPanel({ section, onSection }: { section: SettingsSection
     { section: 'privacy', id: 'settings-consent', label: t('settings.consents') },
     { section: 'privacy', id: 'settings-restore', label: t('settings.restore') },
     { section: 'ai', id: 'settings-providers', label: t('settings.page.ai'), keywords: '模型 接口 图片 provider Responses DeepSeek' },
+    { section: 'ai', id: 'settings-ai-shortcuts', label: t('shortcuts.permission'), keywords: '允许 批准 读取 拒绝 权限 approve permission deny' },
     { section: 'ai', id: 'settings-emergency', label: t('menu.stopKeys'), keywords: '急停 暂停 恢复' },
     { section: 'ai', id: 'settings-auto-continue', label: t('menu.autoContinue') },
     { section: 'extensions', id: 'settings-extensions', label: t('settings.features') },
@@ -408,6 +409,9 @@ export function SettingsPanel({ section, onSection }: { section: SettingsSection
         <div className="settings-embedded" id="settings-providers" tabIndex={-1}>
           <ProvidersPanel embedded onClose={() => undefined} onChanged={() => window.dispatchEvent(new Event('duplex:providers-changed'))} />
         </div>
+        <SettingRow id="settings-ai-shortcuts" label={t('shortcuts.permission')}>
+          <button className="setp-btn" onClick={() => window.dispatchEvent(new Event('duplex:open-shortcuts'))}>{t('lib.edit')}</button>
+        </SettingRow>
         <SettingRow id="settings-emergency" label={t('menu.stopKeys')}>
           <button className="setp-btn" onClick={() => window.dispatchEvent(new Event('duplex:open-stopkeys'))}>{t('lib.edit')}</button>
         </SettingRow>

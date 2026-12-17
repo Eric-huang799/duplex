@@ -36,9 +36,10 @@ export function runInOperation<T>(ac: AbortController, fn: () => Promise<T>): Pr
 }
 
 /** Returns true when at least one in-flight operation was actually aborted. */
-export function abortOperation(filter?: { owner?: string; tabId?: number; writesOnly?: boolean; tool?: string }): boolean {
+export function abortOperation(filter?: { matchesOwner?: (owner: string) => boolean; owner?: string; tabId?: number; writesOnly?: boolean; tool?: string }): boolean {
   let any = false
   for (const [ac, meta] of active) {
+    if (filter?.matchesOwner && (!meta.owner || !filter.matchesOwner(meta.owner))) continue
     if (filter?.owner != null && meta.owner !== filter.owner) continue
     if (filter?.tabId != null && meta.tabId !== filter.tabId) continue
     if (filter?.tool != null && meta.tool !== filter.tool) continue

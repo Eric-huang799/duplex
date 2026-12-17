@@ -10,6 +10,36 @@ import type { ToolExecutor } from '../src/main/tool-handlers'
 const config = () => ({ baseUrl: 'http://x/v1', apiKey: '', model: 'm', protocol: 'openai-chat' as const, authType: 'key' as const, providerName: 'test' })
 
 describe('built-in task context', () => {
+  it.each(['select_option', 'upload', 'drag'])('does not retry %s after a lost response', async tool => {
+    const calls: string[] = []
+    let round = 0
+    const rt = new AgentRuntime(async name => {
+      calls.push(name)
+      return { isError: true, content: [{ type: 'text', text: 'connection reset' }] }
+    }, config, () => undefined, async () => ({
+      text: '', toolCalls: ++round > 2 ? [] :
+        [{ id: String(round), type: 'function', function: { name: tool, arguments: '{}' } }]
+    }), { load: () => [], save: () => undefined })
+    await rt.send('Change record once', { tabId: 4 })
+    expect(calls).toEqual([tool])
+    expect(rt.events().find(e => e.kind === 'task-report')?.checks).toContainEqual(
+      { tool, tabId: 4, result: 'submission-unverified' })
+  })
+
+  it('stops a loop of identical stale references instead of spending the step budget', async () => {
+    let calls = 0, rounds = 0
+    const rt = new AgentRuntime(async () => {
+      calls++
+      return { isError: true, content: [{ type: 'text', text: '元素已被改动，请重新 snapshot。' }] }
+    }, config, () => undefined, async () => ({
+      text: '', toolCalls: ++rounds > 8 ? [] :
+        [{ id: String(rounds), type: 'function', function: { name: 'snapshot', arguments: '{"target":"e1"}' } }]
+    }), { load: () => [], save: () => undefined })
+    await rt.send('Find the item', { tabId: 4 })
+    expect(calls).toBe(3)
+    expect(rounds).toBe(3)
+    expect(rt.events().some(e => e.kind === 'session' && e.status === 'error')).toBe(true)
+  })
   it.each([true, false])('sends screenshot pixels once and leaves history text-only when image input is %s', async enabled => {
     const requests: unknown[][] = []
     const execute = vi.fn<ToolExecutor>(async () => ({ content: [
@@ -227,7 +257,9 @@ describe('built-in task context', () => {
       }
       if (turn === 3) {
         expect(messages.at(-1)?.content).toContain('只读检查')
-        return { text: '', toolCalls: ['click', 'snapshot'].map(name => ({ id: name, type: 'function', function: { name, arguments: '{}' } })) }
+        return { text: '', toolCalls: ['click', 'get_console', 'snapshot'].map(name => ({
+          id: name, type: 'function', function: { name, arguments: name === 'get_console' ? '{"clear":true}' : '{}' }
+        })) }
       }
       return { text: 'done', toolCalls: [] }
     }

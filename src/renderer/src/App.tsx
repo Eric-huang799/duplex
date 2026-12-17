@@ -3,7 +3,7 @@ import type { CollaborationState, DevToolsToolbar, LoadErrorInfo, MirrorEvent, T
 import type { I18nKey } from '../../shared/i18n'
 import { useI18n } from './i18n'
 import { matchesBinding, parseBinding } from '../../shared/hotkeys'
-import { DEFAULT_SHORTCUTS, SHORTCUT_DEFS, type ShortcutAction } from '../../shared/shortcuts'
+import { DEFAULT_SHORTCUTS, SHORTCUT_DEFS, isPermissionShortcut, PERMISSION_SHORTCUTS, type PermissionShortcut, type ShortcutAction } from '../../shared/shortcuts'
 import type { PermissionRequest } from './components/PermissionCard'
 import { TabBar } from './components/TabBar'
 import { Toolbar } from './components/Toolbar'
@@ -277,6 +277,47 @@ export default function App(): React.JSX.Element {
     })
   }, [])
 
+  useEffect(() => {
+    const waiting = confirms.filter(c => c.state === 'pending')
+    if (aiPaused || !waiting.length) return
+    const handle = (action: PermissionShortcut): void => {
+      const focused = document.activeElement?.closest<HTMLElement>('.permission-card.pending')
+      const request = waiting.length === 1 ? waiting[0] : waiting.find(c => String(c.id) === focused?.dataset.requestId)
+      if (!request) return
+      if (document.querySelector('.confirm-overlay, [aria-modal="true"]') ||
+          (request.expiresAt && Date.now() >= request.expiresAt) ||
+          (action === 'allowRoundRead' && !request.allowRoundRead)) return
+      if (collapsed) {
+        setCollapsed(false)
+        return
+      }
+      const card = document.querySelector<HTMLElement>(`.permission-card.pending[data-request-id="${request.id}"]`)
+      if (!card || card.dataset.requestId !== String(request.id)) return
+      const button = card.querySelector<HTMLElement>('[data-permission-action="' + action + '"]')
+      if (!button) return
+      const rect = button.getBoundingClientRect()
+      if (!button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))) {
+        button.scrollIntoView({ block: 'nearest' })
+        return
+      }
+      respondConfirm(request.id, action !== 'denyRequest', action === 'allowRoundRead')
+    }
+    const onKey = (event: KeyboardEvent): void => {
+      if (!event.isTrusted || event.isComposing || event.defaultPrevented ||
+          (event.target as HTMLElement | null)?.closest?.('.stopkey-capture, .confirm-overlay')) return
+      const action = PERMISSION_SHORTCUTS.find(key => shortcuts[key] && matchesBinding(shortcuts[key], event, platform))
+      if (!action) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) handle(action)
+    }
+    const off = window.cobrowse.onBrowserShortcut((action, id) => {
+      if (waiting.length === 1 && id === waiting[0].id && isPermissionShortcut(action)) handle(action)
+    })
+    window.addEventListener('keydown', onKey, true)
+    return () => { off(); window.removeEventListener('keydown', onKey, true) }
+  }, [aiPaused, collapsed, confirms, shortcuts, platform, respondConfirm])
+
   // 并行内置会话：订阅后台事件维护"运行中 + 各自工具调用次数"。
   // 事件只带 sessionId，不混进当前对话；这里只做状态与徽标。
   const [parallel, setParallel] = useState<{ running: string[]; counts: Record<string, number> }>({
@@ -442,7 +483,7 @@ export default function App(): React.JSX.Element {
       }
       setConfirms((prev) => {
         const next = [...prev.filter((c) => c.id !== req.id), { ...req, state: 'pending' as const }]
-        return next.length > 20 ? next.slice(next.length - 20) : next
+        return [...next.filter(c => c.state === 'pending'), ...next.filter(c => c.state !== 'pending').slice(-30)]
       })
       showToast(t('app.aiWaitingConfirm'))
     })
@@ -545,6 +586,7 @@ export default function App(): React.JSX.Element {
       }
       const editing = (e.target as HTMLElement | null)?.matches?.('input,textarea,[contenteditable="true"]') === true
       for (const def of SHORTCUT_DEFS) {
+        if (isPermissionShortcut(def.id)) continue
         const binding = shortcuts[def.id]
         if (!binding || !matchesBinding(binding, like, platform)) continue
         // typing in a field keeps plain-app shortcuts (find / panel) out of the way
@@ -558,8 +600,8 @@ export default function App(): React.JSX.Element {
       if (e.key !== 'Escape') return
       if (library) { setLibrary(null); return }
       if (findOpen) { closeFind(); return }
-      const pending = [...confirms].reverse().find((c) => c.state === 'pending')
-      if (pending) respondConfirm(pending.id, false)
+      const waiting = confirms.filter(c => c.state === 'pending')
+      if (!e.repeat && waiting.length === 1 && !document.querySelector('.confirm-overlay')) respondConfirm(waiting[0].id, false)
     }
     window.addEventListener('keydown', onKey)
     window.addEventListener('keydown', onEscape)
@@ -887,11 +929,11 @@ export default function App(): React.JSX.Element {
           history={browserData.history}
           onOpenHistory={() => setLibrary('history')}
         />
-        {(aiPaused || hasPendingRevision || systemStopKeys?.length === 0 || confirms.some((c) => c.state === 'pending') || collaboration.tabs.some((tab) => tab.paused)) && (
+        {(aiPaused || hasPendingRevision || systemStopKeys?.length === 0 || (collapsed && confirms.some((c) => c.state === 'pending')) || collaboration.tabs.some((tab) => tab.paused)) && (
           <div className="collaboration-bar" role="status">
             {(aiPaused || hasPendingRevision) && <span>{t(aiPaused ? 'app.aiPausedBanner' : 'app.taskRevisionWaiting')} <button onClick={() => window.cobrowse.resumeAi()}>{t('app.resumeAi')}</button></span>}
             {systemStopKeys?.length === 0 && <span>{t('app.noSystemStopKey')}</span>}
-            {confirms.some((c) => c.state === 'pending') && <button onClick={() => { setCollapsed(false); localStorage.setItem('duplex-ai-open', 'true') }}>{t('app.viewPending')}</button>}
+            {collapsed && confirms.some((c) => c.state === 'pending') && <button onClick={() => { setCollapsed(false); localStorage.setItem('duplex-ai-open', 'true') }}>{t('app.viewPending')}</button>}
             {collaboration.tabs
               .filter((tab) => tab.paused)
               // 当前标签排最前：用户最关心的是"我现在这页谁在开"
@@ -995,6 +1037,7 @@ export default function App(): React.JSX.Element {
               externalTool={externalTool}
               onExternalToolChange={changeExternalTool}
               confirms={confirms}
+              permissionKeys={shortcuts}
               aiPaused={aiPaused}
               onConfirmRespond={respondConfirm}
               initialShowProviders={initialShowProviders}

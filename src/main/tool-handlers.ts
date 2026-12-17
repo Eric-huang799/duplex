@@ -112,7 +112,7 @@ async function dispatch(
       // Show the new page to the human unless they are actively using the
       // current page (recent trusted input or an open annotation there).
       const background = isHumanBusy?.() === true
-      const tab = tabs.createTab(url, background ? { background: true } : {})
+      const tab = tabs.createTab(url, { background, agentDownloadSource: true })
       const wc = tab.view.webContents
       let loadTimedOut = false
       if (url) loadTimedOut = (await cdp.waitForLoad(tab)) === 'timeout'

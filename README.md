@@ -59,6 +59,23 @@ Previous: 0.2.10 introduced the panel-scoped agent model — **an agent gets bro
 | **DeepSeek Harness** | Local transcript | MCP registered on each ACP session | ACP session resume |
 | **Gemini / Qwen / custom** | Transcript / stream | Depends on the CLI's own tools | CLI-specific |
 
+## Browser permissions in the workspace
+
+Choose a level in the AI panel's workspace. All sessions using that source share the level. Generic MCP clients share an external profile. Duplex controls its own tools. An external CLI manages its own file, command and network access.
+
+| Level | What runs without individual approval |
+|---|---|
+| Minimum | Each call needs approval unless you grant supported reads for this turn |
+| Read | Page inspection, screenshots and waiting |
+| Full | Read access plus navigation, filling, submitting and limited page queries |
+| High risk | Full access plus custom JavaScript on all HTTP(S) tabs, including signed-in and private pages |
+
+High risk requires explicit confirmation and restores the previous level after 15 minutes or an emergency stop. Scripts can send data to other sites and make irreversible changes. Upload tools, download saving and local operations keep their approval rules. Those checks cannot prevent scripts from sharing page data.
+
+With several requests pending, click a card or focus it with Tab before using an approval shortcut. The local MCP check lists tools without sending page contents or calling a model. It cannot confirm that a particular CLI has loaded the tools.
+
+After an emergency stop, **Continue tasks** releases the built-in queue. For a recognized Codex, Claude Code or DeepSeek Harness session, enter any changes in the original conversation and click **Continue task**. Duplex asks the model to check the last outcome first. This option lasts until the app exits. Stopping cannot undo a request already sent.
+
 ## Why Duplex
 
 Most AI browsing tools fall into one of two camps:

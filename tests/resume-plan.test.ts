@@ -11,6 +11,14 @@ import { readSessionMeta } from '../src/main/integrations/transcripts'
 const isWin = process.platform === 'win32'
 
 describe('buildResumePlan', () => {
+  it('can launch the MCP bridge on a machine without standalone Node', () => {
+    const p = buildResumePlan({kind:'codex'}, 'abc', '', '', {
+      bridgePath: 'bridge.cjs', bridgeRuntime: { command: 'Duplex.exe', electron: true }
+    })
+    if ('error' in p) throw new Error(p.error)
+    expect(p.args).toContain("mcp_servers.duplex.command='Duplex.exe'")
+    expect(p.args).toContain("mcp_servers.duplex.env.ELECTRON_RUN_AS_NODE='1'")
+  })
   it('codex: exec resume with skip-git-repo-check and stdin placeholder', () => {
     const p = buildResumePlan({ kind: 'codex' }, 'abc-123', '')
     if ('error' in p) throw new Error(p.error)

@@ -11,6 +11,7 @@
  *  - qwen:   ~/.qwen/tmp/<hash>/chats/session-*.json      (single JSON)
  *  - custom: user-provided directory (generic JSONL/JSON)
  */
+import { codexCommand } from './codex-cli'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -134,6 +135,8 @@ const CODEX_DUPLEX_INSTRUCTIONS =
 
 /** Per-session Duplex wiring; nothing is installed globally for these CLIs. */
 export interface DuplexLaunchOptions {
+  bridgeRuntime?: { command: string; electron: boolean }
+  codexPath?: string
   /** Absolute path of dist-bridge/index.cjs. */
   bridgePath?: string
   /** Data directory the MCP bridge must target (isolated profiles). */
@@ -157,7 +160,8 @@ function codexDuplexInstructionArgs(opts: DuplexLaunchOptions): string[] {
   if (opts.bridgePath) {
     // Pass the MCP server only for this invocation. Codex starts MCP servers
     // with a narrowed environment, so DUPLEX_DATA_DIR must be explicit too.
-    args.push('-c', "mcp_servers.duplex.command='node'")
+    args.push('-c', `mcp_servers.duplex.command=${tomlString(opts.bridgeRuntime?.command ?? 'node')}`)
+    if (opts.bridgeRuntime?.electron) args.push('-c', "mcp_servers.duplex.env.ELECTRON_RUN_AS_NODE='1'")
     args.push('-c', `mcp_servers.duplex.args=[${tomlString(opts.bridgePath)}]`)
     // The Duplex app reviews these calls in its own permission UI.
     args.push('-c', "mcp_servers.duplex.default_tools_approval_mode='approve'")
@@ -200,11 +204,12 @@ function claudeDuplexArgs(opts: DuplexLaunchOptions): string[] {
  * Write the per-invocation Claude MCP config. Claude Code is never given a
  * global duplex server; only Duplex-launched/resumed sessions can see it.
  */
-export function ensureClaudeMcpConfig(bridgePath: string, dataDir?: string): string {
+export function ensureClaudeMcpConfig(bridgePath: string, dataDir?: string, runtime?: DuplexLaunchOptions['bridgeRuntime']): string {
   const dir = cobrowseDir()
   const file = path.join(dir, 'claude-mcp-duplex.json')
-  const server: Record<string, unknown> = { command: 'node', args: [bridgePath] }
-  server.env = { DUPLEX_PANEL_AGENT: 'claude', ...(dataDir ? { DUPLEX_DATA_DIR: dataDir } : {}) }
+  const server: Record<string, unknown> = { command: runtime?.command ?? 'node', args: [bridgePath] }
+  server.env = { DUPLEX_PANEL_AGENT: 'claude', ...(dataDir ? { DUPLEX_DATA_DIR: dataDir } : {}),
+    ...(runtime?.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) }
   fs.mkdirSync(dir, { recursive: true })
   fs.writeFileSync(file, JSON.stringify({ mcpServers: { duplex: server } }, null, 2), 'utf8')
   return file
@@ -280,7 +285,7 @@ export function buildStartPlan(
   switch (tool.kind) {
     case 'codex':
       return {
-        ...viaShell('codex', [
+        ...codexCommand(opts.codexPath || 'codex', [
           'exec',
           '--json',
           '--skip-git-repo-check',
@@ -364,9 +369,10 @@ export function buildResumePlan(
   switch (tool.kind) {
     case 'codex':
       return {
-        ...viaShell('codex', [
+        ...codexCommand(opts.codexPath || 'codex', [
           'exec',
           'resume',
+          '--json',
           '--skip-git-repo-check',
           ...(m ? ['-m', m] : []),
           ...codexDuplexInstructionArgs(opts),
@@ -395,7 +401,17 @@ function agentsJsonPath(): string {
   return path.join(cobrowseDir(), 'agents.json')
 }
 
+export function getCodexPath(): string {
+  const file = readAgentsFile().codexPath
+  return typeof file === 'string' ? file : ''
+}
+
+export function setCodexPath(file: string): void {
+  writeAgentsFile({ ...readAgentsFile(), codexPath: file || undefined })
+}
+
 interface AgentsFile {
+  codexPath?: string
   custom?: CustomAgent[]
   /** Per-tool model used when the panel launches/resumes a session ('' = follow CLI config). */
   models?: Record<string, string>
@@ -651,7 +667,8 @@ export function listAgentTools(): AgentTool[] {
   const opencodeDirs = [path.join(home, '.config', 'opencode')]
   if (WIN && process.env.APPDATA) opencodeDirs.push(path.join(process.env.APPDATA, 'opencode'))
   const opencode = builtinAvailability('opencode', opencodeDirs)
-  const codex = builtinAvailability('codex', [codexDir])
+  const manual = getCodexPath()
+  const codex = manual ? { available: fs.existsSync(manual), note: undefined } : builtinAvailability('codex', [codexDir])
   const claude = builtinAvailability('claude', [claudeDir])
   const gemini = builtinAvailability('gemini', [geminiDir])
   const qwen = builtinAvailability('qwen', [qwenDir])
@@ -670,7 +687,7 @@ export function listAgentTools(): AgentTool[] {
       kind: 'codex',
       builtin: true,
       available: codex.available,
-      sessionsDir: fs.existsSync(codexDir) ? codexDir : undefined,
+      sessionsDir: codexDir,
       note: codex.note ?? '镜像 + 可从面板续聊'
     },
     {

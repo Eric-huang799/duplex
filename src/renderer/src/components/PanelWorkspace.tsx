@@ -9,6 +9,7 @@ export function PanelWorkspace({ profile, children }: { profile: BrowserPermissi
   const hintId = useId()
   const [level, setLevel] = useState<CodexBrowserPermissionLevel | null>(null)
   const [saving, setSaving] = useState(false)
+  const [bridge, setBridge] = useState<number | 'checking' | 'failed' | null>(null)
   const [error, setError] = useState<'ext.saveFailed' | 'ext.dangerousNotEnabled' | null>(null)
 
   useEffect(() => {
@@ -65,6 +66,22 @@ export function PanelWorkspace({ profile, children }: { profile: BrowserPermissi
           {error ? t(error) : t(`ext.browserPermission.${level ?? 'minimal'}.hint`)}
         </small>
       </section>
+      {profile !== 'builtin' && <section className="ws-card ws-card--permission">
+        <div className="ws-card-head">
+          <span className="ws-card-title">{t('ext.bridgeTitle')}</span>
+          <button type="button" className="model-sync" disabled={bridge === 'checking'} onClick={async () => {
+            setBridge('checking')
+            try {
+              const result = await window.cobrowse.checkBrowserBridge()
+              setBridge(result.ok && result.count ? result.count : 'failed')
+            } catch { setBridge('failed') }
+          }}>{t(bridge === 'checking' ? 'ext.cliTesting' : 'ext.bridgeTest')}</button>
+        </div>
+        <small className="ws-permission-hint" role="status">
+          {typeof bridge === 'number' ? t('ext.bridgeReady', { n: bridge }) : bridge === 'failed' ? t('ext.bridgeFailed') :
+            t(profile === 'gemini' || profile === 'qwen' || profile === 'external' ? 'ext.bridgeManual' : 'ext.bridgeAuto')}
+        </small>
+      </section>}
       {children}
     </div>
   </details>

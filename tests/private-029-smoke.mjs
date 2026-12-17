@@ -189,6 +189,19 @@ async function startApp(harnessBase) {
   })
   delete env.ELECTRON_RUN_AS_NODE
   delete env.ELECTRON_RENDERER_URL
+  if (process.argv.includes('--external-fixture')) {
+    env.USERPROFILE = env.HOME = dataDir
+    env.CODEX_HOME = path.join(dataDir, '.codex')
+    const sessions = path.join(env.CODEX_HOME, 'sessions')
+    fs.mkdirSync(sessions, { recursive: true })
+    fs.writeFileSync(path.join(sessions, 'rollout-task.jsonl'), JSON.stringify({
+      type: 'session_meta', payload: { id: 'test-thread', cwd: dataDir }
+    }) + '\n')
+    const codexPath = path.join(dataDir, 'fixture.cmd')
+    fs.writeFileSync(codexPath, '@echo off\r\nif "%1"=="--version" (echo codex-cli 0.1.1 & exit /b 0)\r\nnode "%~dp0capture.cjs"\r\n')
+    fs.writeFileSync(path.join(dataDir, 'capture.cjs'), "const fs = require('node:fs'); fs.appendFileSync('turns',JSON.stringify(fs.readFileSync(0,'utf8'))+'\\n');setInterval(()=>{},1000)")
+    fs.writeFileSync(path.join(dataDir, 'agents.json'), JSON.stringify({codexPath}))
+  }
   if (process.platform === 'win32') {
     for (const key of Object.keys(env)) if (/^path$/i.test(key)) delete env[key]
     env.Path = `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32;${path.dirname(process.execPath)}`
@@ -962,7 +975,7 @@ new MutationObserver(records => {
       assert.match(await A.read('snapshot', { tabId: tabA, frame }), /Fixture \/a/)
     }
   })
-  await check('high risk grants are explicit, scoped to one tab, and revoked by emergency stop', async () => {
+  await check('high risk grants add web scripts across tabs and restore the previous level on stop', async () => {
     const client = await mcp('mcp:high-risk-fixture')
     const other = JSON.parse(await client.read('new_tab', { url: `${base}/high-risk-other` })).tabId
     const change = level => panel(`window.cobrowse.browserPermissionSet('external', ${JSON.stringify(level)})`)
@@ -988,23 +1001,28 @@ new MutationObserver(records => {
       await client.read('snapshot', { tabId: tabA })
       await client.read('type', { tabId: tabA, target: '#ai-input', text: 'high risk scoped edit' })
       assert.equal(await command('eval', `${base}/a`, "document.querySelector('#ai-input').value"), 'high risk scoped edit')
-      await deny('evaluate', { tabId: tabA, script: '1 + 1' })
-      await deny('type', { tabId: other, target: '#ai-input', text: 'out of scope' })
+      const script = 'document.body.dataset.duplexMode = "tested"; return document.body.dataset.duplexMode'
+      assert.match(await client.read('evaluate', { tabId: other, script }), /tested/)
+      assert.equal(await command('eval', base + '/high-risk-other', 'document.body.dataset.duplexMode'), 'tested')
+      await deny('upload', { tabId: tabA, target: '#ai-input', files: ['fixture.txt'] })
       const navigate = url => panel(`window.cobrowse.tabAction({type:'navigate', tabId:${tabA}, url:${JSON.stringify(url)}})`)
       await navigate(`http://127.0.0.1:${isolatedFrameServer.address().port}/`)
-      await until(async () => (await current()) === 'read')
+      assert.equal(await current(), 'dangerous')
+      await change('full')
+      await deny('evaluate', { tabId: other, script })
       await navigate(`${base}/a`)
       await until(() => command('page-visible', `${base}/a`))
       await command('next-message-box-response', undefined, 1)
       assert.equal(await change('dangerous'), true)
       await panel("window.cobrowse.emergencyTakeover(); true")
-      await until(async () => (await current()) === 'read')
+      await until(async () => (await current()) === 'full')
       await panel("window.cobrowse.resumeAi(); true")
       await until(() => panel('window.cobrowse.emergencyState().then(state => !state.paused)'))
-      await deny('evaluate', { tabId: tabA, script: 'document.title' })
+      await deny('evaluate', { tabId: tabA, script })
     } finally {
       await panel("window.cobrowse.resumeAi(); true")
       await change('full')
+      await panel('window.cobrowse.collaborationResume(' + tabA + ')')
       await panel(`window.cobrowse.tabAction({type:'closeTab', tabId:${other}})`)
       await command('eval', `${base}/a`, "document.querySelector('#ai-input').value = ''; true").catch(() => undefined)
     }
@@ -1058,6 +1076,99 @@ new MutationObserver(records => {
       if (saved.activeId) await panel(`window.cobrowse.agentProviderActivate(${JSON.stringify(saved.activeId)})`)
       await panel(`window.cobrowse.agentProviderRemove(${JSON.stringify(builtin.id)})`)
       await cli.close()
+    }
+  })
+  if (process.argv.includes('--onscreen')) await check('AI approval shortcuts follow focus, scope and saved bindings', async () => {
+    const url = base + '/a'
+    const agent = await mcp('panel-codex:' + randomUUID())
+    const key = (letter, page = false, repeat = false) => command('permission-key', page ? url : undefined, { key: letter, repeat })
+    const pending = () => panel("document.querySelectorAll('.permission-card.pending').length")
+    const ask = () => {
+      const result = agent.call('list_tabs')
+      result.catch(() => undefined)
+      return result
+    }
+    const waitCard = async () => {
+      await until(async () => (await pending()) === 1)
+      await sleep(350)
+    }
+    await panel("window.cobrowse.browserPermissionSet('codex', 'minimal')")
+    try {
+      const one = ask()
+      await waitCard()
+      await panel("document.querySelector('.composer textarea').focus(); true")
+      await key('Y', false, true)
+      await sleep(100)
+      assert.equal(await pending(), 1)
+      await key('Y')
+      await until(async () => (await pending()) === 0)
+      assert.ok(!(await one).isError)
+      const deny = ask()
+      await waitCard()
+      await key('X', true)
+      await until(async () => (await pending()) === 0)
+      assert.equal((await deny).isError, true)
+      const a = ask(), b = ask()
+      await until(async () => (await pending()) === 2)
+      await key('Y')
+      await sleep(100)
+      assert.equal(await pending(), 2)
+      await panel("document.querySelectorAll('.permission-card.pending')[1].focus(); true")
+      await key('X')
+      await until(async () => (await pending()) === 1)
+      assert.ok((await b).isError)
+      await panel("document.querySelector('.permission-card.pending [data-permission-action=denyRequest]').click(); true")
+      assert.ok((await a).isError && (await b).isError)
+      const custom = ask()
+      await waitCard()
+      await panel("window.dispatchEvent(new Event('duplex:open-shortcuts')); true")
+      await until(() => panel("Boolean(document.querySelector('[data-shortcut=allowOnce] .stopkey-recorder'))"))
+      await panel("document.querySelector('[data-shortcut=allowOnce] .stopkey-recorder').focus(); true")
+      await key('M')
+      await until(() => panel("document.querySelector('[data-shortcut=allowOnce] .stopkey-chip').textContent.includes('M')"))
+      await panel("document.querySelector('.stopkey-box .confirm-row .send-btn').click(); true")
+      await until(() => panel("window.cobrowse.shortcutsGet().then(v=>v.shortcuts.allowOnce==='Ctrl+Shift+M')"))
+      await key('Y')
+      await sleep(150)
+      assert.equal(await pending(), 1)
+      await key('M', true)
+      await until(async () => (await pending()) === 0)
+      assert.ok(!(await custom).isError)
+      const round = ask()
+      await waitCard()
+      await key('U')
+      await until(async () => (await pending()) === 0)
+      assert.ok(!(await round).isError)
+      assert.ok(!(await ask()).isError)
+    } finally {
+      await panel("window.cobrowse.shortcutsSet({allowOnce:null})")
+      await panel("document.querySelectorAll('.permission-card.pending [data-permission-action=denyRequest]').forEach(b=>b.click()); true")
+    }
+  })
+  await check('local MCP diagnostic reaches browser tools without page contents', async () => {
+    const result = await panel("window.cobrowse.checkBrowserBridge()", 15000)
+    assert.equal(result.ok, true, JSON.stringify(result))
+    assert.ok(result.count > 5)
+    assert.ok(!JSON.stringify(result).includes(base))
+  })
+  await check('approval history never evicts a pending request', async () => {
+    const agent = await mcp('panel-codex:' + randomUUID())
+    await panel("window.cobrowse.browserPermissionSet('codex','minimal')")
+    const count = () => panel("document.querySelectorAll('.permission-card.pending').length")
+    const ask = () => { const op = agent.call('list_tabs'); op.catch(() => {}); return op }
+    const older = ask()
+    try {
+      await until(async () => (await count()) === 1)
+      for (let i = 0; i < 22; i++) {
+        const newer = ask()
+        await until(async () => (await count()) === 2)
+        await panel("document.querySelectorAll('.permission-card.pending [data-permission-action=denyRequest]')[1].click(); true")
+        assert.ok((await newer).isError)
+      }
+      await panel("document.querySelector('.permission-card.pending .primary').click(); true")
+      assert.ok(!(await older).isError)
+    } finally {
+      await panel("document.querySelectorAll('.permission-card.pending [data-permission-action=denyRequest]').forEach(b=>b.click()); true")
     }
   })
   await check('panel Codex browser operations wait for Duplex approval through its stdio bridge', async () => {
@@ -1147,8 +1258,13 @@ new MutationObserver(records => {
       assert.equal((await pending).isError, true)
       assert.ok(!(await ask('type', edited)).isError)
       assert.equal(await value(), edited.text)
-      pending = ask('evaluate', { tabId: tabA, script: 'document.title' }); pending.catch(() => undefined)
+      assert.ok(!(await ask('evaluate', { tabId: tabA, script: 'document.title' })).isError)
+      pending = ask('evaluate', { tabId: tabA, script: 'document.cookie' }); pending.catch(() => undefined)
       await card('evaluate')
+      await answer(false)
+      assert.equal((await pending).isError, true)
+      pending = ask('upload', { tabId: tabA, target: '#ai-input', files: ['fixture.txt'] }); pending.catch(() => undefined)
+      await card('upload')
       await answer(false)
       assert.equal((await pending).isError, true)
       await level('minimal')
@@ -1173,6 +1289,67 @@ new MutationObserver(records => {
       await cli.close()
       await panel("window.cobrowse.resumeAi(); true")
       await A.read('navigate', { tabId: tabA, url })
+    }
+  })
+  if (process.platform === 'win32' && process.argv.includes('--external-fixture')) await check('external recovery binds the interrupted session, waits for explicit resume and sends revised instructions', async () => {
+    const file = path.join(dataDir, '.codex', 'sessions', 'rollout-task.jsonl')
+    const turns = path.join(dataDir, 'turns')
+    await panel("document.querySelector('.panel-expand')?.click(); true")
+    await until(() => panel("Boolean(document.querySelector('.tool-select option[value=codex]'))"))
+    await panel("(() => { const select=document.querySelector('.tool-select'); select.value='codex'; select.dispatchEvent(new Event('change',{bubbles:true}));return true })()")
+    await until(() => panel("Boolean(document.querySelector('#codex-browser-permission'))"))
+    const opened = await panel(`window.cobrowse.agentsSessionOpen('codex','task',${JSON.stringify(file)})`)
+    assert.ok(opened.ok, JSON.stringify(opened))
+    try {
+      assert.ok((await panel("window.cobrowse.agentsSessionSend('codex','initial turn')")).ok)
+      await until(() => fs.existsSync(turns))
+      await panel('window.cobrowse.emergencyTakeover(); true')
+      await until(() => panel('window.cobrowse.agentsChildren().then(list=>!list.length)'))
+      await panel('window.cobrowse.resumeAi(); true')
+      await until(() => panel("Boolean(document.querySelector('[data-resume-external]:not(:disabled)'))"))
+      assert.equal(fs.readFileSync(turns,'utf8').trim().split('\n').length, 1)
+      assert.equal((await panel("window.cobrowse.agentsSessionSend('codex','wrong','other',true)")).ok, false)
+      await panel("(() => { const t=document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,'only inspect'); t.dispatchEvent(new Event('input',{bubbles:true})); return true })()")
+      await panel("document.querySelector('[data-resume-external]').click(); true")
+      await until(() => fs.readFileSync(turns,'utf8').includes('only inspect'))
+      const sent = fs.readFileSync(turns,'utf8').trim().split('\n')
+      assert.equal(sent.length, 2)
+      assert.doesNotMatch(sent[1], /initial turn/)
+      assert.equal(await panel("window.cobrowse.externalState().then(s=>Boolean(s.interrupted))"), false)
+    } finally {
+      await panel("window.cobrowse.agentsStop('codex')")
+    }
+  })
+  await check('composer stops a panel child without pausing other tasks', async () => {
+    const dir = fs.mkdtempSync(path.join(dataDir, 'stop-child-'))
+    fs.writeFileSync(path.join(dir, 'idle.cjs'), "require('node:fs').writeFileSync('ready',String(process.pid)); setInterval(()=>{},1000)")
+    const tool = await panel("window.cobrowse.agentsAdd('Idle fixture'," + JSON.stringify(dir) + ",'node idle.cjs'," + JSON.stringify(dir) + ")")
+    assert.ok(tool.ok)
+    try {
+      await panel("document.querySelector('.panel-expand')?.click(); true")
+      await panel("document.querySelector('.tool-select').dispatchEvent(new MouseEvent('mousedown',{bubbles:true})); true")
+      await until(() => panel("Array.from(document.querySelector('.tool-select').options).some(o => o.value === " + JSON.stringify(tool.id) + ")"))
+      await panel("(() => { const select = document.querySelector('.tool-select'); select.value = " + JSON.stringify(tool.id) + "; select.dispatchEvent(new Event('change',{bubbles:true})); return true })()")
+      await until(() => panel("Boolean(document.querySelector('.composer textarea:not(:disabled)'))"))
+      await panel("(() => { const t=document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,'Idle test'); t.dispatchEvent(new Event('input',{bubbles:true})); return true })()")
+      await until(() => panel("Boolean(document.querySelector('.composer .send-btn:not(:disabled)'))"))
+      await panel("document.querySelector('.composer .send-btn').click(); true")
+      await until(() => panel("Boolean(document.querySelector('.permission-card.pending')?.textContent.includes('idle.cjs'))"))
+      await panel("document.querySelector('.permission-card.pending .permission-actions .primary').click(); true")
+      const ready = path.join(dir, 'ready')
+      await until(() => fs.existsSync(ready))
+      const pid = Number(fs.readFileSync(ready, 'utf8'))
+      await panel("(() => { const select = document.querySelector('.tool-select'); select.value = 'codex'; select.dispatchEvent(new Event('change',{bubbles:true})); return true })()")
+      await until(() => panel("Boolean(document.querySelector('#codex-browser-permission'))"))
+      assert.equal(await panel("document.querySelector('.composer [data-stop-current]')?.dataset.runningTool"), tool.id)
+      await panel("document.querySelector('.composer [data-stop-current]').click(); true")
+      await until(() => { try { process.kill(pid, 0); return false } catch (e) { return e.code === 'ESRCH' } })
+      await until(() => panel("!document.querySelector('.composer [data-stop-current]')"))
+      assert.equal(await panel('window.cobrowse.emergencyState().then(s=>s.paused)'), false)
+    } finally {
+      await panel('window.cobrowse.agentsStop(' + JSON.stringify(tool.id) + ')')
+      await panel('window.cobrowse.agentsRemove(' + JSON.stringify(tool.id) + ')')
+      await panel("document.querySelector('.mode-bar button').click(); true")
     }
   })
   await check('a denied write cannot retarget subsequent unscoped reads', async () => {
@@ -1499,6 +1676,8 @@ new MutationObserver(records => {
     const tabId = JSON.parse(await frames.read('new_tab', { url })).tabId
     const sensitive = `http://frame-auth.duplex.test:${isolatedFrameServer.address().port}/password/review`
     try {
+      await panel("document.querySelector('.panel-expand')?.click(); true")
+      await panel("window.cobrowse.browserPermissionSet('external', 'read')")
       await panel(`window.__frameConfirmation = null;
         window.__stopFrameConfirm = window.cobrowse.onAgentConfirm(req => { window.__frameConfirmation = req }); true`)
       await command('eval', url, `window.__frameAuthLoaded = false;
@@ -1507,10 +1686,20 @@ new MutationObserver(records => {
         frame.src = ${JSON.stringify(sensitive)}; true`)
       await until(() => command('eval', url, 'window.__frameAuthLoaded'))
       await frames.read('snapshot', { tabId })
+      await command('focus-browser-window')
+      await command('focus-page', url)
       await command('focus-iframe-input', url, sensitive)
       await until(() => command('eval', url, "document.activeElement.id === 'isolated-frame'"))
+      await frames.read('snapshot', { tabId })
       const press = frames.call('press', { key: 'A', tabId })
-      const keyPrompt = await until(() => panel('window.__frameConfirmation'))
+      const approveWrite = async () => {
+        const prompt = await until(() => panel('window.__frameConfirmation'))
+        await panel('window.__frameConfirmation = null; true')
+        assert.equal((await panel('window.cobrowse.agentConfirmRespond(' + prompt.id + ', true)')).ok, true)
+      }
+      await approveWrite()
+      const keyPrompt = await Promise.race([until(() => panel('window.__frameConfirmation')), press.then(result => ({ result }))])
+      assert.ok(keyPrompt.id, JSON.stringify(keyPrompt))
       assert.match(keyPrompt.command, /frame-auth\.duplex\.test/)
       assert.equal((await panel(`window.cobrowse.agentConfirmRespond(${keyPrompt.id}, false)`)).ok, true)
       assert.equal((await press).isError, true)
@@ -1554,11 +1743,13 @@ new MutationObserver(records => {
       assert.equal((await panel(`window.cobrowse.settingsConsentRevoke('mcp:frame-approved', ${JSON.stringify(origin)})`)).removed, true)
       await panel('window.__frameConfirmation = null; true')
       const afterRevoke = approved.call('type', { target: field, text: 'must not be written', tabId })
+      await approveWrite()
       const revokedPrompt = await until(() => panel('window.__frameConfirmation'))
       assert.notEqual(revokedPrompt.id, allowedPrompt.id)
       assert.equal((await panel(`window.cobrowse.agentConfirmRespond(${revokedPrompt.id}, false)`)).ok, true)
       assert.equal((await afterRevoke).isError, true)
     } finally {
+      await panel("window.cobrowse.browserPermissionSet('external', 'full')")
       await panel('window.__stopFrameConfirm?.(); true')
       await panel(`window.cobrowse.tabAction({type:'closeTab',tabId:${tabId}})`)
     }
@@ -1584,6 +1775,10 @@ new MutationObserver(records => {
         iframe.src = ${JSON.stringify(sensitive)}; true`)
       await until(() => command('eval', url, 'window.__coordinateReady'))
       await command('eval', url, 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))')
+      stage = 'full mode permits the screenshot without a site grant'
+      assert.ok(!(await agent.call('screenshot', { tabId })).isError)
+      assert.equal(await panel('window.__coordinatePrompt'), null)
+      await panel("window.cobrowse.browserPermissionSet('external', 'read')")
       stage = 'authorize the screenshot'
       const capture = agent.call('screenshot', { tabId })
       const capturePrompt = await until(() => panel('window.__coordinatePrompt'))
@@ -1604,6 +1799,9 @@ new MutationObserver(records => {
       await panel('window.__coordinatePrompt = null; true')
       stage = 'request consent for coordinate click after revoking access'
       const first = agent.call('click_at', point)
+      const action = await until(() => panel('window.__coordinatePrompt'))
+      await panel('window.__coordinatePrompt = null; true')
+      assert.equal((await panel('window.cobrowse.agentConfirmRespond(' + action.id + ', true)')).ok, true)
       const firstPrompt = await Promise.race([until(() => panel('window.__coordinatePrompt')), first.then(result => ({ result }))])
       assert.ok(firstPrompt.id, `No permission request for the hit iframe: ${JSON.stringify(firstPrompt)}`)
       assert.match(firstPrompt.command, /frame-auth\.duplex\.test/)
@@ -1613,6 +1811,7 @@ new MutationObserver(records => {
       const changed = await first
       assert.equal(changed.isError, true, text(changed))
       assert.equal(await command('eval', url, 'window.__coordinateClicks'), 0)
+      await panel("window.cobrowse.browserPermissionSet('external', 'full')")
       stage = 'click iframe after a fresh screenshot'
       await command('eval', url, "document.querySelector('#coordinate-cover').remove(); true")
       await until(() => command('page-visible', url))
@@ -1627,6 +1826,7 @@ new MutationObserver(records => {
     } catch (error) {
       throw new Error(`${stage}: ${error.message}`, { cause: error })
     } finally {
+      await panel("window.cobrowse.browserPermissionSet('external', 'full')")
       await panel('window.__stopCoordinatePrompt?.(); true')
       await panel(`window.cobrowse.tabAction({type:'closeTab',tabId:${tabId}})`)
     }
@@ -1787,6 +1987,7 @@ new MutationObserver(records => {
         frame.addEventListener('load', () => { window.__visionFrameLoaded = true }, { once: true });
         frame.src = ${JSON.stringify(foreign)}; true`)
       await until(() => command('eval', framedUrl, 'window.__visionFrameLoaded'))
+      await panel("window.cobrowse.browserPermissionSet('builtin', 'read')")
       await panel("void window.cobrowse.agentSend('Take a screenshot of the page with an iframe'); true")
       const prompt = await until(() => panel('window.__visionPrompt'))
       assert.match(prompt.command, /frame-auth\.duplex\.test/)
@@ -1794,6 +1995,7 @@ new MutationObserver(records => {
       await until(() => panel("window.cobrowse.agentEvents().then(events => events.some(event => event.done && event.text === 'No image was delivered'))"))
       assert.equal(visionObservations.length, visionCodex ? 4 : 2)
     } finally {
+      await panel("window.cobrowse.browserPermissionSet('builtin', 'full')")
       await panel('window.__stopVisionPrompt?.(); true')
       if (saved.activeId) await panel(`window.cobrowse.agentProviderActivate(${JSON.stringify(saved.activeId)})`)
       await panel(`window.cobrowse.agentProviderRemove(${JSON.stringify(provider.id)})`)
@@ -1883,6 +2085,7 @@ new MutationObserver(records => {
     const provider = await panel(`window.cobrowse.agentProviderSave({ name: 'Fixture model', baseUrl: ${JSON.stringify(`${base}/v1`)}, model: 'fixture', protocol: 'openai-chat' })`)
     assert.equal(provider.ok, true, JSON.stringify(provider))
     assert.equal((await panel(`window.cobrowse.agentProviderActivate(${JSON.stringify(provider.id)})`)).ok, true)
+    await panel("window.dispatchEvent(new Event('duplex:providers-changed')); true")
     await api('/api/debug/ui-action', { action: 'panel-mode:agent' })
     await panel("document.querySelector('.panel-expand')?.click(); true")
     try {
@@ -1909,13 +2112,13 @@ new MutationObserver(records => {
     await until(async () => (await panel('window.cobrowse.agentTasks()')).length === 0)
     await panel("void window.cobrowse.agentSend('Wait on the current page'); true")
     await until(() => panel("window.cobrowse.agentEvents().then(events => events.some(event => event.kind === 'tool' && event.tool === 'wait' && event.status === 'running'))"))
-    const pauseTask = paused => panel(`window.cobrowse.agentTasks().then(tasks => window.cobrowse.agentPauseTask(tasks.find(task => task.text === 'Wait on the current page').id, ${paused}))`)
-    assert.equal(await pauseTask(true), true)
+    await until(() => panel("Boolean(document.querySelector('.composer [data-stop-current]')?.checkVisibility())"))
+    await panel("document.querySelector('.composer [data-stop-current]').click(); true")
     await until(async () => (await panel('window.cobrowse.agentTasks()')).some(task => task.paused && task.text === 'Wait on the current page'))
     await until(() => panel("window.cobrowse.agentEvents().then(events => events.filter(event => event.kind === 'session').at(-1)?.status === 'idle')"))
     assert.equal(modelRequests.filter(prompt => prompt === 'Wait on the current page').length, 1)
     assert.match(await B.read('snapshot', { tabId: tabA }), /Fixture \/a/)
-    assert.equal(await pauseTask(false), true)
+    await panel("document.querySelector('.agent-task-list button').click(); true")
     await until(() => modelRequests.some(prompt => prompt.includes('Wait on the current page') && prompt.includes('先重新观察')))
   })
   await check('keeps emergency discussion separate from the Continue Tasks button and restores the original queue', async () => {

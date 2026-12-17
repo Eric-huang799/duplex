@@ -18,6 +18,7 @@ export interface TranscriptSession {
 }
 
 export interface TranscriptMessage {
+  error?: boolean
   role: 'user' | 'assistant'
   text: string
   ts: number
@@ -219,6 +220,7 @@ interface CodexLine {
   type?: string
   payload?: {
     type?: string
+    error?: { message?: string }
     role?: string
     content?: Array<{ type?: string; text?: string }>
   }
@@ -226,6 +228,12 @@ interface CodexLine {
 
 export function codexLineMessages(o: unknown): TranscriptMessage[] {
   const obj = o as CodexLine
+  if (obj?.type === 'event_msg' && obj.payload?.type === 'task_complete') {
+    const message = obj.payload.error?.message
+    if (typeof message === 'string' && message.trim()) {
+      return [{ role: 'assistant', error: true, text: message.trim().slice(0, 1000), ts: Date.parse(obj.timestamp ?? '') || Date.now() }]
+    }
+  }
   if (obj?.type !== 'response_item') return []
   const p = obj.payload
   if (!p || p.type !== 'message') return []

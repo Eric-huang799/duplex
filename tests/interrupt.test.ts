@@ -9,6 +9,14 @@ import {
 } from '../src/main/interrupt'
 
 describe('interruptibleAwait / interruptibleSleep (emergency stop)', () => {
+  it('can stop one panel provider across bridge calls without stopping other work', () => {
+    const calls = ['panel-codex:a', 'panel-codex:b', 'panel-agent:claude:c', 'builtin', undefined]
+      .map(owner => beginOperation({ owner }))
+    try {
+      abortOperation({ matchesOwner: owner => owner.startsWith('panel-codex:') })
+      expect(calls.map(call => call.signal.aborted)).toEqual([true, true, false, false, false])
+    } finally { calls.forEach(endOperation) }
+  })
   it('ordinary stop cancels only its owner and tab intervention only its writes', () => {
     const a = beginOperation({ owner: 'builtin', tabId: 1, mutates: true })
     const b = beginOperation({ owner: 'mcp', tabId: 1, mutates: true })

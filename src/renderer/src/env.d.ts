@@ -10,7 +10,7 @@ interface CobrowseApi {
   devToolsResize(id: number, dock: DevToolsDock, position: number): void
   onDevToolsToolbarChanged(cb: (state: DevToolsToolbar | null) => void): () => void
   onTabs(cb: (tabs: TabInfo[], activeTabId: number | null) => void): () => void
-  onBrowserShortcut(cb: (action: string) => void): () => void
+  onBrowserShortcut(cb: (action: string, requestId?: number) => void): () => void
   getPlatform(): string
   onFindResult(cb: (r: { tabId: number; matches: number; activeMatch: number }) => void): () => void
   showTabContextMenu(tabId: number, x: number, y: number): void
@@ -339,7 +339,9 @@ interface CobrowseApi {
     sessionId: string,
     file: string
   ): Promise<{ ok: boolean; count?: number; title?: string; error?: string }>
-  agentsSessionSend(toolId: string, message: string): Promise<{ ok: boolean; error?: string }>
+  checkBrowserBridge(): Promise<{ ok: boolean; count?: number }>
+  agentsSessionSend(toolId: string, message: string, sessionId?: string, resume?: boolean): Promise<{ ok: boolean; error?: string }>
+  codexCli(action: 'check' | 'pick' | 'auto' | 'test'): Promise<import('../../shared/protocol').CodexCliStatus | null>
   agentsModels(toolId: string): Promise<{
     current: string
     candidates: Array<{ id: string; label: string }>
@@ -363,7 +365,8 @@ interface CobrowseApi {
   onCollaborationState(cb: (state: CollaborationState) => void): () => void
   agentsSetMirrorSource(source: 'opencode' | 'external'): Promise<{ ok: boolean }>
   agentsStop(toolId?: string): Promise<{ ok: boolean; killed: number }>
-  onAgentsChildren(cb: (count: number) => void): () => void
+  agentsChildren(): Promise<string[]>
+  onAgentsChildren(cb: (count: number, tools: string[]) => void): () => void
   onAgentsWatchError(cb: (s: { toolId: string; error: string }) => void): () => void
   emergencyKeysGet(): Promise<{ keys: string[]; systemKeys: string[] }>
   emergencyKeysSet(keys: string[]): Promise<{ ok: boolean; keys?: string[]; error?: string }>
