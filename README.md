@@ -1,7 +1,7 @@
 # Duplex
 
 > [!NOTE]
-> **Stable 0.3.0.** The design canvas ships as an **optional feature plugin**, bundled and enabled by default (marked "Recommended"), and can be toggled under **Settings → Feature plugins**. Plugin contract: [0.3.0 release notes](docs/release-0.3.0.md). This release also brings the new light/dark theme.
+> **Stable 0.3.2.** Approval presets (strict / key-only / auto), a capybara run-note that appears only at random, and in-app updates that ask before downloading. Design canvas remains an optional recommended plugin. See [0.3.2 release notes](docs/release-0.3.2.md).
 
 [![build](https://github.com/Eric-huang799/duplex/actions/workflows/build.yml/badge.svg)](https://github.com/Eric-huang799/duplex/actions/workflows/build.yml)
 [![Glama](https://glama.ai/mcp/servers/Eric-huang799/duplex/badges/score.svg)](https://glama.ai/mcp/servers/Eric-huang799/duplex)
@@ -34,6 +34,22 @@
 ![Controlling Excel for the web with Duplex](docs/screenshots/excel-web-demo.png)
 
 *A harder, unscripted test: with no spreadsheet-specific skill installed, the built-in model used the stock API and a few simple automation skills to push a whole grade sheet into Excel for the web. It worked, but it was slow and token-heavy — a feasibility demo, not a recommended workflow. The screenshot shows the resulting sheet in the current UI.*
+
+## 0.3.2: approval, updates, and run notes
+
+- **Approval presets** — strict / key-only / full-auto, switchable above the composer
+- **Run notes** — real elapsed status by default; a random capybara quip every 10–25s on longer runs
+- **In-app updates** — GitHub Releases feed, a main-window dialog, download only after confirmation, "don't remind me" with a second confirmation
+- **Release gate** — tag, version, notes and changelog must agree; CI refuses releases without latest*.yml
+
+## 0.3.1: task verification, plugins, and a unified UI
+
+- **Task verification** — action reports, field read-back consistency, pending submissions, per-task pause/resume
+- **Foreground input queue** — human and AI input run in order; editing the same field interrupts the agent's write
+- **Tighter permissions** — Codex permission levels, a read-only expression allowlist, explicit cross-origin iframe grants
+- **Design canvas plugin** — standalone, enabled by default, marked Recommended, toggleable in Settings
+- **Unified UI** — C+B light/dark theme, browser menu, favorites, DevTools, one settings page
+- **Start-page background** — default / none / custom; the built-in illustration is back by default
 
 ## 0.3.0: the plugin release
 
@@ -129,7 +145,7 @@ It is not a browser wrapper around a remote agent. It is the browser.
 
 ### Installer (Windows / macOS / Linux)
 
-1. Download the Windows installer from [Releases](../../releases): `Duplex-Setup-0.3.0.exe` (NSIS x64; installing over an older version upgrades it in place). This release ships Windows only; build macOS/Linux from source.
+1. Download from [Releases](../../releases): Windows `Duplex-Setup-0.3.2.exe` (NSIS x64), macOS `Duplex-Setup-0.3.2.dmg`, or Linux `Duplex-Setup-0.3.2.AppImage`. Installing over an older version upgrades it in place.
 2. Run it and launch Duplex.
 
 ### Build from source

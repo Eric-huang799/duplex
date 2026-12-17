@@ -30,7 +30,7 @@ export class ForegroundInputQueue {
     return new Promise((resolve, reject) => {
       const onAbort = (): void => {
         this.waiters = this.waiters.filter(entry => entry !== waiter)
-        reject(signal.reason)
+        reject(signal.reason instanceof Error ? signal.reason : new Error('foreground input aborted'))
       }
       const waiter: InputWaiter = {
         enter: () => {

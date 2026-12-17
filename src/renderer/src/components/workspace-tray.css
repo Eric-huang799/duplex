@@ -106,8 +106,8 @@
   flex: none;
 }
 
-.ws-dot.dirty { background: #f59e0b; }
-.ws-dot.clean { background: #10b981; }
+.ws-dot.dirty { background: var(--accent-warm); }
+.ws-dot.clean { background: var(--ok); }
 
 .ws-card-meta {
   margin-top: 2px;
@@ -226,4 +226,23 @@
   font-size: 11px;
   color: var(--text-dim, #6b7280);
   margin-top: 2px;
+}
+
+/* ---------- 高危权限二次确认 ---------- */
+.ws-dangerous-confirm {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--err);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--err) 8%, transparent);
+}
+.ws-dangerous-confirm p {
+  margin: 0 0 8px;
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.ws-dangerous-confirm__actions {
+  display: flex;
+  gap: 6px;
 }

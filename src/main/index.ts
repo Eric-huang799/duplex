@@ -49,6 +49,7 @@ import { allowsCodexRoundRead, automaticallyAllowsCodexTool, browserInspectionEx
   isBrowserPermissionProfile, isCodexBrowserPermissionLevel, type BrowserPermissionProfile,
   type CodexBrowserPermissionLevel } from '../shared/codex-browser-permissions'
 import { AssetStore } from './assets'
+import { isApprovalMode, isCriticalBrowserTool } from '../shared/approval'
 import { decodeStartPageBackground, readStartPageBackground, saveStartPageBackground } from './start-page-background'
 import { normalizeBinding, parseBinding, validateBinding } from '../shared/hotkeys'
 import {
@@ -65,6 +66,7 @@ import {
 import {
   activeAgentConfig,
   loadSettings,
+  saveApprovalMode,
   saveAgentAutoContinueRounds,
   saveAiPaused,
   saveConfirmBeforeDownload,
@@ -407,6 +409,10 @@ async function ensureAgentAccess(
     return { ok: true }
   }
   if (verdict.decision === 'deny') return { ok: false, error: `${verdict.reason ?? '拒绝访问'}。${DENIED_GUIDANCE}` }
+  if (loadSettings().approvalMode === 'auto') {
+    logLine(`[consent] 全自动模式放行 ${actor} 访问 ${accessOrigin(targetUrl) ?? targetUrl}`)
+    return { ok: true }
+  }
 
   const origin = accessOrigin(targetUrl) ?? targetUrl
   const requester = mt('consent.requestedBy', { agent: actor })
@@ -915,7 +921,18 @@ async function approveBrowserCall(
   const panelCodex = caller.startsWith(PANEL_CODEX_CALLER_PREFIX)
   const panelAgent = caller.startsWith(PANEL_AGENT_CALLER_PREFIX)
   const profile = browserProfile(caller)
-  if (automaticallyAllowsCodexTool(elevated ? 'dangerous' : browserPermissionLevels.get(profile) ?? 'minimal', name, args)) return true
+  const approvalMode = loadSettings().approvalMode
+  if (approvalMode === 'auto') {
+    logLine(`[approval] auto 放行 ${name}（全自动模式）`)
+    return true
+  }
+  if (approvalMode === 'critical' && !isCriticalBrowserTool(name)) {
+    logLine(`[approval] critical 放行只读/导航 ${name}`)
+    return true
+  }
+  // 严格模式跳过外部的浏览器权限档位自动放行；仅保留用户主动授予的“本轮只读”。
+  if (approvalMode !== 'strict' &&
+    automaticallyAllowsCodexTool(elevated ? 'dangerous' : browserPermissionLevels.get(profile) ?? 'minimal', name, args)) return true
   const allowRoundRead = (panelCodex || panelAgent) && profile !== 'external' && allowsCodexRoundRead(name)
   if (allowRoundRead && panelCodexReadGrants.has(caller)) return true
   const target = tabId == null ? '' : mt('permission.browserTarget', {
@@ -3457,6 +3474,22 @@ function setupIpc(): void {
     finish(raw === 'allow' || raw === 'allow-session' ? raw : 'deny')
     return { ok: true }
   })
+  ipcMain.handle('approval:get', () => ({ mode: loadSettings().approvalMode }))
+  ipcMain.handle('approval:set', (_e, mode: unknown) => {
+    if (!isApprovalMode(mode)) return { ok: false, error: 'invalid approval mode' }
+    const result = saveApprovalMode(mode)
+    if (result.ok) {
+      const labels = { strict: '严格', critical: '仅关键操作', auto: '全自动' } as const
+      logLine(`[approval] 审批模式切换为 ${labels[mode]}`)
+      timeline?.record({ kind: 'takeover', detail: `审批模式：${labels[mode]}` })
+      try {
+        win?.webContents.send('approval:changed', mode)
+      } catch {
+        /* window is going away */
+      }
+    }
+    return { ...result, mode }
+  })
   ipcMain.handle('site-permissions:get', () => ({
     global: permissions?.globalDecisions() ?? {},
     origins: (permissions?.list() ?? []).map((rule) => ({
@@ -3747,6 +3780,7 @@ function setupIpc(): void {
   ipcMain.handle('app:version', () => ({ version: app.getVersion(), packaged: app.isPackaged }))
   ipcMain.handle('app:update-status', () => appUpdater?.status() ?? { state: 'disabled' })
   ipcMain.handle('app:update-check', async () => (appUpdater ? await appUpdater.check() : { state: 'disabled' }))
+  ipcMain.handle('app:update-download', async () => (appUpdater ? await appUpdater.download() : { state: 'disabled' }))
   ipcMain.handle('app:update-install', () => ({ ok: appUpdater?.install() ?? false }))
   ipcMain.handle('assets:list', () => ({ assets: assetStore?.list() ?? [] }))
   ipcMain.handle('assets:import', (_event, paths: unknown) => {

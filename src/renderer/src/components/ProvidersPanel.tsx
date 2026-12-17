@@ -425,6 +425,7 @@ export function ProvidersPanel({
                 }}>
                 {t(testingProvider === p.id ? 'providers.testing' : 'providers.test')}
               </button>
+              <small className="provider-test-hint">{t('providers.testHint')}</small>
               {diagnostic?.id === p.id && <div className="provider-test-result" role="status">
                 {t(`providers.test.${diagnostic.result.status}`)}
                 {diagnostic.result.status === 'ok' && ` ${t(`providers.images.${diagnostic.result.images}`)}`}

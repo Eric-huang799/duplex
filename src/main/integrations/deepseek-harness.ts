@@ -22,11 +22,25 @@ function desktopDirectory(): string | undefined {
       fs.existsSync(path.join(dir, 'resources', 'app.asar')))
 }
 
+function desktopCli(dir: string): string {
+  return path.join(dir, 'resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js')
+}
+
 export function harnessLaunch(): { file: string; args: string[]; desktop: boolean } {
+  // 显式覆盖：测试、非标准安装目录、便携版都可以用 DUPLEX_DSH_BIN。
+  const override = process.env.DUPLEX_DSH_BIN
+  if (override && fs.existsSync(override)) {
+    return { file: override, args: ['--profile', 'acp'], desktop: false }
+  }
   const desktop = desktopDirectory()
-  if (desktop) return {
-    file: path.join(desktop, 'DeepSeek Harness.exe'), desktop: true,
-    args: ['--expose-internals', path.join(desktop, 'resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js'), '--profile', 'acp']
+  if (desktop) {
+    const cli = desktopCli(desktop)
+    // 只有应用包内 CLI 真的存在时才把它当 desktop candidate，
+    // 否则 availability 会误报 true，启动时只得到 spawn ENOENT。
+    if (fs.existsSync(cli)) return {
+      file: path.join(desktop, 'DeepSeek Harness.exe'), desktop: true,
+      args: ['--expose-internals', cli, '--profile', 'acp']
+    }
   }
   return process.platform === 'win32'
     ? { file: 'cmd.exe', args: ['/d', '/c', 'dsh', '--profile', 'acp'], desktop: false }
@@ -220,7 +234,10 @@ export async function runHarnessTurn(io: { stdin: Writable; stdout: Readable }, 
     const hello = await request<{ protocolVersion?: number; agentInfo?: { name?: string } }>('initialize', {
       protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'duplex', version: '1.0.0' }
     })
-    if (hello?.protocolVersion !== 1 || hello.agentInfo?.name !== 'deepseek-harness-acp') throw new Error('未检测到受支持的 DeepSeek Harness ACP。')
+    if (hello?.protocolVersion !== 1 || hello.agentInfo?.name !== 'deepseek-harness-acp') {
+      const got = typeof hello?.protocolVersion === 'number' ? String(hello.protocolVersion) : 'unknown'
+      throw new Error(`未检测到受支持的 DeepSeek Harness ACP（协议 ${got}）。`)
+    }
     const workspace = { cwd: opts.cwd, mcpServers: [opts.server] }
     if (opts.sessionId) await request('session/resume', { ...workspace, sessionId: opts.sessionId })
     else activeId = (await request<{ sessionId?: string }>('session/new', workspace))?.sessionId

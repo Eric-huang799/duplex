@@ -14,8 +14,8 @@
   width: min(560px, calc(100vw - 48px));
   border-radius: 12px;
   overflow: hidden;
-  background: var(--surface-raised, #232a36);
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
 }
 
@@ -24,7 +24,7 @@
   box-sizing: border-box;
   padding: 12px 14px;
   border: 0;
-  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-bottom: 1px solid var(--line);
   background: transparent;
   color: var(--text-strong, #f2f4f8);
   font-size: 14px;

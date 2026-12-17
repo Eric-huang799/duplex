@@ -722,7 +722,7 @@
     "Allow"
   ],
   "permission.kindBrowser": ["网页", "Browser"],
-  "permission.requestBrowser": ["Codex 请求操作浏览器", "Codex requests a browser action"],
+  "permission.requestBrowser": ["请求操作浏览器", "Requests a browser action"],
   "permission.browserTarget": ["标签页 {n} · {origin}", "Tab {n} · {origin}"],
   "permission.browserDestination": ["目标站点：{origin}", "Destination: {origin}"],
   "permission.browserSingleCall": ["仅允许这一次工具调用", "Allow this tool call only"],
@@ -778,6 +778,26 @@
     "AI 操作等待确认，请打开 AI 面板查看",
     "An AI action is waiting for confirmation; open the AI panel"
   ],
+  "update.eyebrow": ["软件更新", "Software update"],
+  "update.dialogTitle": ["发现新版本 {version}", "Version {version} is available"],
+  "update.body": ["可以现在下载安装包，或稍后再说。更新不会打断当前网页。", "Download and install now, or later. Updating won't interrupt the current page."],
+  "update.later": ["暂不更新", "Not now"],
+  "update.now": ["更新", "Update"],
+  "update.remember": ["不再提醒", "Don't remind me again"],
+  "update.confirmTitle": ["不再提醒 {version}？", "Stop reminding you about {version}?"],
+  "update.confirmBody": ["确认后不会再自动提示这个版本。", "You won't be prompted about this version again."],
+  "update.manualHint": ["想更新时，可在 设置 → 关于 → 检查更新 手动检查并安装。", "To update later, use Settings → About → Check for updates."],
+  "update.back": ["返回", "Back"],
+  "update.confirmYes": ["确认不再提醒", "Confirm"],
+  "update.downloading": ["正在下载更新… {percent}%", "Downloading update… {percent}%"],
+  "update.downloadHint": ["下载完成后会提示你重启安装。", "You'll be prompted to restart when it's ready."],
+  "update.readyBody": ["新版本 {version} 已下载完成。", "Version {version} is downloaded."],
+  "update.restart": ["重启并更新", "Restart and update"],
+  "update.error": ["更新下载失败：{err}", "Update download failed: {err}"],
+  "update.errorUnknown": ["未知错误", "Unknown error"],
+  "update.retry": ["重试", "Retry"],
+  "app.updateReady": ["新版本 {version} 已下载，重启后完成更新", "Version {version} is downloaded; restart to finish updating"],
+  "app.updateRestart": ["重启并更新", "Restart and update"],
   "app.aiResumed": [
     "AI 已恢复",
     "AI resumed"
@@ -1249,6 +1269,33 @@
     "紧急停止：终止从面板发起的任务进程",
     "Emergency stop: terminate task processes started from the panel"
   ],
+    "quip.crocPass": ["鳄鱼说只是路过", "The crocodile is just passing by"],
+  "quip.crocLog": ["鳄鱼装木头，水豚装信", "Croc's playing log. Capybara's playing along"],
+  "quip.crocTeeth": ["水豚在给鳄鱼看牙", "The capybara is checking the croc's teeth"],
+  "quip.birdShifts": ["背上的鸟换了两班", "Two shifts of birds, zero movement"],
+  "quip.birdPay": ["站岗鸟的工资是虫子", "The guard bird is paid in bugs"],
+  "quip.sneeze": ["水豚打了个喷嚏", "The capybara sneezed"],
+  "quip.dragonfly": ["蜻蜓落在水豚鼻子上", "A dragonfly landed on its nose"],
+  "quip.turtle": ["乌龟又输了", "The turtle lost again"],
+  "quip.duck": ["鸭子插队，全员通过", "A duck cut the line. Approved"],
+  "quip.puddleMeet": ["全家开会选水坑", "Family meeting: which puddle"],
+  "quip.babyBath": ["小水豚第一次泡澡", "Baby capybara's first bath"],
+  "quip.rollCall": ["点名，鳄鱼也到了", "Roll call. The croc showed up too"],
+  "quip.stranger": ["那只水豚不是我们群的", "That capybara isn't ours. It stayed"],
+  "quip.counting": ["数水豚，数一半它们动了", "Counting capybaras. They moved"],
+  "quip.vote": ["投票结果：继续不动", "Vote passed: keep not moving"],
+  "quip.wifi": ["沼泽 Wi-Fi 升级中", "Wetland Wi-Fi upgrading"],
+  "quip.rounder": ["隔壁水坑更圆，不搬", "Other pond's rounder. Not moving"],
+  "quip.rollOver": ["鳄鱼翻了个身", "The crocodile rolled over"],
+  "run.mood.real": ["正在生成 · 已用 {s}s", "Generating · {s}s elapsed"],
+  "approval.label": ["审批", "Approval"],
+  "approval.strict": ["严格", "Strict"],
+  "approval.critical": ["仅关键", "Key only"],
+  "approval.auto": ["全自动", "Full auto"],
+  "approval.strictHint": ["每次浏览器操作都先问你。", "Ask before every browser action."],
+  "approval.criticalHint": ["读取、导航、滚动自动放行；点击、输入、脚本、上传、站点授权仍会问你。", "Reading, navigation and scrolling run freely; clicks, typing, scripts, uploads and site approvals still ask."],
+  "approval.autoHint": ["不再逐次确认；站点黑名单、急停与系统级拒绝仍然生效。", "No more per-action prompts; site blocklists, emergency stop and hard denies still apply."],
+  "approval.scopeHint": ["对当前 Duplex 内置 AI 的浏览器操作生效。", "Applies to the built-in Duplex AI's browser actions."],
   "panel.generating": [
     "正在生成…",
     "Generating…"
@@ -3133,5 +3180,7 @@
   "feature.noPlugins": [
     "还没有可用的功能插件",
     "No feature plugins are available"
-  ]
+  ],
+  "providers.testHint": ["测试会发送一次真实请求，可能产生费用。","Testing sends one real request and may incur cost."],
+  "panel.confirmBlockedBySubmission": ["请先核对提交结果，再确认任务完成。","Review the submission result before confirming completion."]
 }

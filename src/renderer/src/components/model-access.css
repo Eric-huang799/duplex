@@ -3,7 +3,7 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-bottom: 1px solid var(--line);
 }
 
 .map-head {
@@ -51,7 +51,7 @@
 .map-tab.on {
   /* 选中态必须明显：浅色主题下只换边框几乎看不出来 */
   border-color: var(--line);
-  background: var(--hover, rgba(127, 140, 160, 0.16));
+  background: var(--bg-btn-hover);
   color: var(--text, inherit);
   font-weight: 600;
 }

@@ -680,7 +680,7 @@ export function Toolbar({ active, onAction, onStopKeysChanged, bookmarked = fals
             flex: '0 0 auto',
             padding: '0 6px',
             fontSize: 14,
-            color: 'var(--danger, #e5484d)',
+            color: 'var(--err)',
             cursor: 'help'
           }}
         >

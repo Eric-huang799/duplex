@@ -3,6 +3,7 @@ import type { BrowserPermissionProfile, CodexBrowserPermissionLevel } from '../s
 import type { AgentTask, BrowserDataSnapshot, BrowserMenuAction, BrowserMenuState, BrowserToolsSide, ChatSendResult, CollaborationState, ContentBounds, DevToolsDock, DevToolsToolbar, DownloadRecord, ExternalSessionState, LoadErrorInfo, StartPageBackground, StartPageBackgroundMode, StartPageBackgroundResult, ToolbarPopupAnchor } from '../shared/protocol'
 import type { PermissionAnswer, PermissionAskRequest } from '../shared/permissions'
 import type { FeatureInfo, FeatureStatusEntry } from '../shared/features'
+import type { ApprovalMode } from '../shared/approval'
 
 type TabAction = { type: string; url?: string; tabId?: number; value?: number }
 
@@ -147,10 +148,12 @@ const api = {
     ipcRenderer.invoke('settings:consent-trust-set', enabled),
   // ── 关于与更新 ──────────────────────────────────────────────────────────
   appVersion: (): Promise<{ version: string; packaged: boolean }> => ipcRenderer.invoke('app:version'),
-  updateStatus: (): Promise<{ state: string; version?: string; error?: string }> =>
+  updateStatus: (): Promise<{ state: string; version?: string; error?: string; percent?: number }> =>
     ipcRenderer.invoke('app:update-status'),
-  updateCheck: (): Promise<{ state: string; version?: string; error?: string }> =>
+  updateCheck: (): Promise<{ state: string; version?: string; error?: string; percent?: number }> =>
     ipcRenderer.invoke('app:update-check'),
+  updateDownload: (): Promise<{ state: string; version?: string; error?: string; percent?: number }> =>
+    ipcRenderer.invoke('app:update-download'),
   updateInstall: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('app:update-install'),
   transcriptExport: (payload: {
     events: unknown[]
@@ -519,6 +522,14 @@ const api = {
     const listener = (_event: unknown, profile: BrowserPermissionProfile, level: CodexBrowserPermissionLevel): void => cb(profile, level)
     ipcRenderer.on('agents:browser-permission-changed', listener)
     return () => ipcRenderer.removeListener('agents:browser-permission-changed', listener)
+  },
+  approvalGet: (): Promise<{ mode: ApprovalMode }> => ipcRenderer.invoke('approval:get'),
+  approvalSet: (mode: ApprovalMode): Promise<{ ok: boolean; error?: string; mode?: ApprovalMode }> =>
+    ipcRenderer.invoke('approval:set', mode),
+  onApprovalChanged: (cb: (mode: ApprovalMode) => void): (() => void) => {
+    const listener = (_event: unknown, mode: ApprovalMode): void => cb(mode)
+    ipcRenderer.on('approval:changed', listener)
+    return () => ipcRenderer.removeListener('approval:changed', listener)
   },
   agentsModelSet: (toolId: string, model: string) =>
     ipcRenderer.invoke('agents:model-set', toolId, model) as Promise<{ ok: boolean; error?: string }>,

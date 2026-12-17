@@ -1,28 +1,16 @@
 .setp {
-  --settings-canvas: #161616;
-  --settings-sidebar: #1c1c1c;
-  --settings-surface: #212121;
-  --settings-hover: #282828;
-  --settings-border: #363636;
-  --settings-text: #f1f1f1;
-  --settings-muted: #ababab;
-  --settings-accent: #dedede;
+  --settings-canvas: var(--bg-content);
+  --settings-sidebar: var(--bg-panel);
+  --settings-surface: var(--bg-elev);
+  --settings-hover: var(--bg-btn-hover);
+  --settings-border: var(--line);
+  --settings-text: var(--text);
+  --settings-muted: var(--text-dim);
+  --settings-accent: var(--accent-warm);
   font-size: 14px;
   color: var(--settings-text);
 }
 
-@media (prefers-color-scheme: light) {
-  .setp {
-    --settings-canvas: #fafafa;
-    --settings-sidebar: #f2f2f2;
-    --settings-surface: #fff;
-    --settings-hover: #e9e9e9;
-    --settings-border: #d9d9d9;
-    --settings-text: #191919;
-    --settings-muted: #595959;
-    --settings-accent: #303030;
-  }
-}
 
 .settings-page {
   display: grid;
@@ -230,7 +218,7 @@
   border-radius: 3px;
   font-size: 10.5px;
   font-family: ui-monospace, monospace;
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.16));
+  border: 1px solid var(--line);
   color: var(--text-faint, #9aa4b2);
 }
 

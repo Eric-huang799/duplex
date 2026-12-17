@@ -3,6 +3,7 @@ import type { PermissionAnswer, PermissionAskRequest } from '../../shared/permis
 import type { LlmProtocol, ProviderTestResult } from '../../shared/llm'
 import type { BrowserPermissionProfile, CodexBrowserPermissionLevel } from '../../shared/codex-browser-permissions'
 import type { FeatureInfo, FeatureStatusEntry } from '../../shared/features'
+import type { ApprovalMode } from '../../shared/approval'
 
 interface CobrowseApi {
   ready(): Promise<{ tabs: TabInfo[]; activeTabId: number | null; mirror: MirrorEvent[]; devToolsToolbar: DevToolsToolbar | null }>
@@ -130,8 +131,9 @@ interface CobrowseApi {
   ): Promise<{ ok: boolean; trusted: boolean; canceled?: boolean }>
   settingsConsentRevoke(actor: string, origin: string): Promise<{ ok: boolean; removed: boolean }>
   appVersion(): Promise<{ version: string; packaged: boolean }>
-  updateStatus(): Promise<{ state: string; version?: string; error?: string }>
-  updateCheck(): Promise<{ state: string; version?: string; error?: string }>
+  updateStatus(): Promise<{ state: string; version?: string; error?: string; percent?: number }>
+  updateCheck(): Promise<{ state: string; version?: string; error?: string; percent?: number }>
+  updateDownload(): Promise<{ state: string; version?: string; error?: string; percent?: number }>
   updateInstall(): Promise<{ ok: boolean }>
   transcriptExport(payload: {
     events: unknown[]
@@ -347,6 +349,9 @@ interface CobrowseApi {
     candidates: Array<{ id: string; label: string }>
   }>
   agentsModelSet(toolId: string, model: string): Promise<{ ok: boolean; error?: string }>
+  approvalGet(): Promise<{ mode: ApprovalMode }>
+  approvalSet(mode: ApprovalMode): Promise<{ ok: boolean; error?: string; mode?: ApprovalMode }>
+  onApprovalChanged(cb: (mode: ApprovalMode) => void): () => void
   browserPermissionGet(profile: BrowserPermissionProfile): Promise<CodexBrowserPermissionLevel | null>
   browserPermissionSet(profile: BrowserPermissionProfile, level: CodexBrowserPermissionLevel): Promise<boolean>
   onBrowserPermissionChanged(cb: (profile: BrowserPermissionProfile, level: CodexBrowserPermissionLevel) => void): () => void

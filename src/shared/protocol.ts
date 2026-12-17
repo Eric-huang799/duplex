@@ -31,7 +31,7 @@ export const SETTINGS_SECTIONS = ['browser', 'appearance', 'downloads', 'privacy
 export type SettingsSection = typeof SETTINGS_SECTIONS[number]
 
 export type StartPageBackgroundMode = 'default' | 'none' | 'custom'
-export const DEFAULT_START_PAGE_BACKGROUND_MODE = 'none'
+export const DEFAULT_START_PAGE_BACKGROUND_MODE = 'default'
 
 export interface StartPageBackground {
   mode: StartPageBackgroundMode
