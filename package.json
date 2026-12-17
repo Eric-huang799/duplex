@@ -1,11 +1,13 @@
 {
   "name": "duplex",
-  "version": "0.3.1-beta.5",
+  "version": "0.3.3-beta.1",
+  "repository": "github:EleinaK/duplex",
   "private": true,
   "description": "Duplex - one browser shared by a human and an AI: visual for the human, source-level for the AI",
   "main": "./out/main/index.js",
   "type": "module",
   "scripts": {
+    "release:check": "node scripts/check-release.mjs",
     "dev": "electron-vite dev",
     "dev:canvas": "vite --config vite.canvas.config.ts",
     "build": "electron-vite build && vite build --config vite.canvas.config.ts",
@@ -48,6 +50,7 @@
   "build": {
     "appId": "com.duplex.app",
     "productName": "Duplex",
+    "publish": { "provider": "github", "owner": "EleinaK", "repo": "duplex" },
     "directories": {
       "output": "release"
     },

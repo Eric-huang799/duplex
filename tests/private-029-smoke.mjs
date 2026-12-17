@@ -1108,7 +1108,10 @@ new MutationObserver(records => {
       await key('X', true)
       await until(async () => (await pending()) === 0)
       assert.equal((await deny).isError, true)
-      const a = ask(), b = ask()
+      // Both must remain pending, but transport arrival order is not guaranteed.
+      const a = ask()
+      await until(async () => (await pending()) === 1)
+      const b = ask()
       await until(async () => (await pending()) === 2)
       await key('Y')
       await sleep(100)

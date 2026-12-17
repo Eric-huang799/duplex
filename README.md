@@ -1,9 +1,9 @@
 # Duplex
 
 > [!NOTE]
-> **Stable 0.3.2.** Approval presets (strict / key-only / auto), a capybara run-note that appears only at random, and in-app updates that ask before downloading. Design canvas remains an optional recommended plugin. See [0.3.2 release notes](docs/release-0.3.2.md).
+> **0.3.3-beta.1 development branch** · Based on [upstream Duplex](https://github.com/Eric-huang799/duplex) 0.3.2. Source only, no public installer for this build. See [release notes](docs/release-0.3.3-beta.1.md).
 
-[![build](https://github.com/Eric-huang799/duplex/actions/workflows/build.yml/badge.svg)](https://github.com/Eric-huang799/duplex/actions/workflows/build.yml)
+[![build](https://github.com/EleinaK/duplex/actions/workflows/build.yml/badge.svg)](https://github.com/EleinaK/duplex/actions/workflows/build.yml)
 [![Glama](https://glama.ai/mcp/servers/Eric-huang799/duplex/badges/score.svg)](https://glama.ai/mcp/servers/Eric-huang799/duplex)
 [![awesome-mcp-servers](https://img.shields.io/badge/awesome--mcp--servers-listed-blue)](https://github.com/punkpeye/awesome-mcp-servers)
 [![awesome-mcp-list](https://img.shields.io/badge/awesome--mcp--list-listed-blueviolet)](https://github.com/MobinX/awesome-mcp-list)
@@ -35,9 +35,9 @@
 
 *A harder, unscripted test: with no spreadsheet-specific skill installed, the built-in model used the stock API and a few simple automation skills to push a whole grade sheet into Excel for the web. It worked, but it was slow and token-heavy — a feasibility demo, not a recommended workflow. The screenshot shows the resulting sheet in the current UI.*
 
-## 0.3.2: approval, updates, and run notes
+## 0.3.3-beta.1 workspace and task controls
 
-- **Approval presets** — strict / key-only / full-auto, switchable above the composer
+- **Four browser levels** — Choose Minimum, Read, Full or High risk in the workspace. Use shortcuts to handle approvals.
 - **Run notes** — real elapsed status by default; a random capybara quip every 10–25s on longer runs
 - **In-app updates** — GitHub Releases feed, a main-window dialog, download only after confirmation, "don't remind me" with a second confirmation
 - **Release gate** — tag, version, notes and changelog must agree; CI refuses releases without latest*.yml
@@ -143,10 +143,10 @@ It is not a browser wrapper around a remote agent. It is the browser.
 
 ## Quick start
 
-### Installer (Windows / macOS / Linux)
+### Installers
 
-1. Download from [Releases](../../releases): Windows `Duplex-Setup-0.3.2.exe` (NSIS x64), macOS `Duplex-Setup-0.3.2.dmg`, or Linux `Duplex-Setup-0.3.2.AppImage`. Installing over an older version upgrades it in place.
-2. Run it and launch Duplex.
+This branch distributes source. On Windows, run `npm run dist` after installing dependencies to create a local installer in `release/`.
+
 
 ### Build from source
 
@@ -381,7 +381,7 @@ Debug helpers:
 
 I'm not a professional developer — just a regular computer user who got curious about AI. Duplex is a hobby project I've been building in my spare time, learning as I go (with AI coding tools lending a hand).
 
-It is still rough. There are bugs I haven't found, designs that will annoy you, and rough edges I simply didn't notice. If you're willing to give it a try, any feedback means a great deal to me: a bug, a crash, a confusing step, or simply "it didn't start for me" — please open an [Issue](https://github.com/Eric-huang799/duplex/issues). English or Chinese, either is fine.
+It is still rough. There are bugs I haven't found, designs that will annoy you, and rough edges I simply didn't notice. If you're willing to give it a try, any feedback means a great deal to me: a bug, a crash, a confusing step, or simply "it didn't start for me" — please open an [Issue](https://github.com/EleinaK/duplex/issues). English or Chinese, either is fine.
 
 Thank you for reading this far — and for giving it a shot.
 

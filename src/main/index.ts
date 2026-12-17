@@ -49,7 +49,7 @@ import { allowsCodexRoundRead, automaticallyAllowsCodexTool, browserInspectionEx
   isBrowserPermissionProfile, isCodexBrowserPermissionLevel, type BrowserPermissionProfile,
   type CodexBrowserPermissionLevel } from '../shared/codex-browser-permissions'
 import { AssetStore } from './assets'
-import { isApprovalMode, isCriticalBrowserTool } from '../shared/approval'
+import { isApprovalMode } from '../shared/approval'
 import { decodeStartPageBackground, readStartPageBackground, saveStartPageBackground } from './start-page-background'
 import { normalizeBinding, parseBinding, validateBinding } from '../shared/hotkeys'
 import {
@@ -409,10 +409,6 @@ async function ensureAgentAccess(
     return { ok: true }
   }
   if (verdict.decision === 'deny') return { ok: false, error: `${verdict.reason ?? '拒绝访问'}。${DENIED_GUIDANCE}` }
-  if (loadSettings().approvalMode === 'auto') {
-    logLine(`[consent] 全自动模式放行 ${actor} 访问 ${accessOrigin(targetUrl) ?? targetUrl}`)
-    return { ok: true }
-  }
 
   const origin = accessOrigin(targetUrl) ?? targetUrl
   const requester = mt('consent.requestedBy', { agent: actor })
@@ -921,18 +917,8 @@ async function approveBrowserCall(
   const panelCodex = caller.startsWith(PANEL_CODEX_CALLER_PREFIX)
   const panelAgent = caller.startsWith(PANEL_AGENT_CALLER_PREFIX)
   const profile = browserProfile(caller)
-  const approvalMode = loadSettings().approvalMode
-  if (approvalMode === 'auto') {
-    logLine(`[approval] auto 放行 ${name}（全自动模式）`)
-    return true
-  }
-  if (approvalMode === 'critical' && !isCriticalBrowserTool(name)) {
-    logLine(`[approval] critical 放行只读/导航 ${name}`)
-    return true
-  }
-  // 严格模式跳过外部的浏览器权限档位自动放行；仅保留用户主动授予的“本轮只读”。
-  if (approvalMode !== 'strict' &&
-    automaticallyAllowsCodexTool(elevated ? 'dangerous' : browserPermissionLevels.get(profile) ?? 'minimal', name, args)) return true
+  // Workspace levels are authoritative, including for upgraded profiles with a legacy global preset.
+  if (automaticallyAllowsCodexTool(elevated ? 'dangerous' : browserPermissionLevels.get(profile) ?? 'minimal', name, args)) return true
   const allowRoundRead = (panelCodex || panelAgent) && profile !== 'external' && allowsCodexRoundRead(name)
   if (allowRoundRead && panelCodexReadGrants.has(caller)) return true
   const target = tabId == null ? '' : mt('permission.browserTarget', {
