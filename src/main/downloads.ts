@@ -35,9 +35,15 @@ export class DownloadManager {
     this.session.on('will-download', (_event, item, contents) => this.begin(item, contents))
   }
 
-  private begin(item: DownloadItem, contents: WebContents): void {
+  attachPrivateSession(session: Session): void {
+    // Use the same save policy, but never add a private download to the
+    // persistent library or the cross-restart partial download store.
+    session.on('will-download', (_event, item, contents) => this.begin(item, contents, true))
+  }
+
+  private begin(item: DownloadItem, contents: WebContents, ephemeral = false): void {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-    const filename = item.getFilename()
+    const filename = path.basename(item.getFilename())
     const directory = app.getPath('downloads')
     const ext = path.extname(filename)
     const stem = path.basename(filename, ext)
@@ -58,6 +64,7 @@ export class DownloadManager {
       target = ''
     }
 
+    if (ephemeral) return
     this.active.set(id, item)
     const row: DownloadRecord = {
       id, filename, path: target, url: item.getURL(), state: 'progressing',

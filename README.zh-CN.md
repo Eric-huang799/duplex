@@ -1,9 +1,9 @@
 # Duplex
 
 > [!NOTE]
-> **0.3.2 正式版。** 新增审批三档（严格 / 仅关键 / 全自动）、随机偶发的水豚运行提示，以及主界面询问式的应用内更新。设计画布仍是独立推荐插件。详见 [0.3.2 发布说明](docs/release-0.3.2.md)。
+> **0.3.3-beta.1 开发分支** · 基于 [上游 Duplex](https://github.com/Eric-huang799/duplex) 0.3.2。本分支提供源码，未公开发布安装包。详见 [版本说明](docs/release-0.3.3-beta.1.md)。
 
-[![build](https://github.com/Eric-huang799/duplex/actions/workflows/build.yml/badge.svg)](https://github.com/Eric-huang799/duplex/actions/workflows/build.yml)
+[![build](https://github.com/EleinaK/duplex/actions/workflows/build.yml/badge.svg)](https://github.com/EleinaK/duplex/actions/workflows/build.yml)
 [![Glama](https://glama.ai/mcp/servers/Eric-huang799/duplex/badges/score.svg)](https://glama.ai/mcp/servers/Eric-huang799/duplex)
 [![awesome-mcp-servers](https://img.shields.io/badge/awesome--mcp--servers-listed-blue)](https://github.com/punkpeye/awesome-mcp-servers)
 [![awesome-mcp-list](https://img.shields.io/badge/awesome--mcp--list-listed-blueviolet)](https://github.com/MobinX/awesome-mcp-list)
@@ -35,9 +35,9 @@
 
 *一次更难的、非脚本化测试：没有安装任何表格专用 skill，内置模型只靠原厂 API 和少量简单自动化 skill，把一整张成绩表写进了网页版 Excel。效果是有的，但过程很慢、消耗了大量 token——这是可行性演示，不是推荐用法。截图为当前界面中的结果表。*
 
-## 0.3.2：审批、更新与运行提示
+## 0.3.3-beta.1 工作区与任务控制
 
-- **审批三档** —— 严格 / 仅关键 / 全自动，输入框上方直接切换并持久化
+- **四档网页权限** —— 在工作区切换最低、读取、完全和高危模式，支持授权卡快捷键。
 - **运行提示** —— 默认真实进度；长任务每 10–25 秒随机冒一句水豚短句
 - **应用内更新** —— GitHub Release 源、主界面弹窗、确认后才下载；「不再提醒」需二次确认
 - **发布闸门** —— tag、版本、说明、CHANGELOG 必须一致；CI 缺少 latest*.yml 拒绝发布
@@ -72,7 +72,25 @@
 | **opencode** | 实时文本 + 工具调用 | `duplex` agent，允许 `duplex_*` | 面板消息或插件 |
 | **Codex** | 本地会话记录 | 每次面板启动 / 续接时注入 MCP | `codex exec resume` |
 | **Claude Code** | 本地会话记录 | 每次面板启动 / 续接时通过 `--mcp-config` 注入 MCP | `claude --resume` |
+| **DeepSeek Harness** | 本地会话记录 | 通过 ACP 提供 Duplex MCP 服务 | 续接原 ACP 会话 |
 | **Gemini / Qwen / 自定义 CLI** | 会话记录 / 流 | 取决于 CLI 自带的工具 | 由 CLI 决定 |
+
+## 工作区的网页权限
+
+展开 AI 面板的「工作区」选择权限。权限按来源共享，同一来源的其他会话也会受到影响。通过通用 MCP 接入的客户端共用外部权限。Duplex 只能管控经过自身的工具调用，外部客户端自带的文件、命令和网络工具由该客户端管理。
+
+| 档位 | 可直接执行的操作 |
+|---|---|
+| 最低权限 | 逐次确认。支持的面板会话可以单独批准本轮的标签列表、快照和查询 |
+| 读取权限 | 读取网页、截图和等待，修改前确认 |
+| 完全权限 | 另可跨站浏览、填写、点击、提交表单和执行限定的页面查询。其他脚本需要确认 |
+| 高危模式 | 另可在所有 HTTP(S) 标签页直接执行自定义 JavaScript，包括已登录页面和无痕页面。脚本能发送数据和执行不可撤销的操作 |
+
+高危模式需要手动开启并确认，15 分钟到期或急停时恢复原档。两档均保留上传工具审批、下载保存确认和本机操作的原有权限检查。不要把上传审批当成网页数据外发防护。
+
+多张授权卡同时出现时，用鼠标或 Tab 聚焦目标卡片，再使用设置中配置的快捷键。外部模型工作区的「检测连接」检查本地 MCP 桥能否取得 Duplex 工具清单，不发送网页内容，也不验证具体模型是否调用了工具。
+
+急停后，「继续任务」恢复内置队列。对于已识别原会话的 Codex、Claude Code 和 DeepSeek Harness，请在原会话中按需填写补充要求并点击「继续此任务」。Duplex 会要求模型先核对结果，避免重放原命令。此入口仅在本次应用运行期间保留。已发出的网页请求无法通过急停撤回。
 
 ## 为什么需要 Duplex
 
@@ -125,10 +143,10 @@ Duplex 是一个真正的桌面浏览器，同时为人和 AI 设计。AI 在你
 
 ## 快速开始
 
-### 安装包（Windows / macOS / Linux）
+### 安装包
 
-1. 从 [Releases](../../releases) 下载：Windows `Duplex-Setup-0.3.2.exe`（NSIS x64）、macOS `Duplex-Setup-0.3.2.dmg`、Linux `Duplex-Setup-0.3.2.AppImage`；Windows 可直接覆盖旧版本升级。
-2. 安装并启动 Duplex。
+本分支仅上传源码。Windows 用户在下方构建完成后可运行 `npm run dist`，从 `release/` 取得本地安装程序。
+
 
 ### 从源码构建
 
@@ -351,7 +369,7 @@ node tests/private-029-smoke.mjs             # 主进程协作场景
 
 我不是职业开发者——只是一个对 AI 好奇的普通电脑用户。Duplex 是我利用业余时间一点点做出来的爱好项目，一边做一边学（也借助了 AI 编程工具）。
 
-它还很粗糙：有我尚未发现的 bug，有会惹恼你的设计，也有我根本没注意到的毛边。如果你愿意试一试，任何反馈对我都很重要：一个 bug、一次崩溃、一个令人困惑的步骤，或者仅仅是一句“它在我这里没启动”——都欢迎开 [Issue](https://github.com/Eric-huang799/duplex/issues)。中英文都可以。
+它还很粗糙：有我尚未发现的 bug，有会惹恼你的设计，也有我根本没注意到的毛边。如果你愿意试一试，任何反馈对我都很重要：一个 bug、一次崩溃、一个令人困惑的步骤，或者仅仅是一句“它在我这里没启动”——都欢迎开 [Issue](https://github.com/EleinaK/duplex/issues)。中英文都可以。
 
 谢谢你读到这里，也谢谢你愿意试一下。
 

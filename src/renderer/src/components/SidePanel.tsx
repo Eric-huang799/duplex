@@ -8,10 +8,8 @@ import type {
 } from '../../../shared/protocol'
 import type { LocalMessage } from '../App'
 import { ToolCard } from './ToolCard'
-import { RunMood } from './RunMood'
 import { WorkspaceTray } from './WorkspaceTray'
 import { PermissionCard, type PermissionRequest } from './PermissionCard'
-import { ApprovalBar } from './ApprovalBar'
 import { MarkdownProse } from './Markdown'
 import { ModelAccessPanel } from './ModelAccessPanel'
 import { ExternalToolPanel, type AgentToolInfo } from './ExternalToolPanel'
@@ -62,6 +60,7 @@ interface Props {
   externalTool: string
   onExternalToolChange: (id: string) => void
   confirms: PermissionRequest[]
+  permissionKeys: Record<string, string>
   aiPaused: boolean
   onConfirmRespond: (id: number, ok: boolean, roundRead?: boolean) => void
   onAgentSessionDeleted?: () => void
@@ -104,8 +103,6 @@ function MirrorItem({ ev, pendingToolId }: { ev: MirrorEvent; pendingToolId?: nu
   const [open, setOpen] = useState(false)
   const [reportError, setReportError] = useState(false)
   const [submissionReviewError, setSubmissionReviewError] = useState(false)
-  const [verifying, setVerifying] = useState(false)
-  const [confirming, setConfirming] = useState(false)
 
   if (ev.kind === 'annotation') {
     return <AnnotationNotice ev={ev} />
@@ -114,13 +111,8 @@ function MirrorItem({ ev, pendingToolId }: { ev: MirrorEvent; pendingToolId?: nu
   if (ev.kind === 'task-report') {
     const unverified = ev.checks.filter(check => check.result !== 'field-verified').length
     const pendingSubmissionId = ev.pendingSubmissionId
-    // 提交已发出但结果未核对：提示先核对，但不拦截确认（后端契约是"先确认完成、再核对提交"）。
-    const awaitingSubmission = Boolean(pendingSubmissionId) && !ev.submissionReviewed
     return (
-      <article
-        className={`agent-task-report${unverified > 0 ? ' agent-task-report--unverified' : ''}`}
-        data-report-id={ev.partID}
-      >
+      <article className="agent-task-report" data-report-id={ev.partID}>
         <details>
           <summary>{t('panel.taskReport')} · {t(`panel.reportState.${ev.state}`)}
             {unverified > 0 && ` · ${t('panel.reportUnverifiedCount', { n: unverified })}`}
@@ -134,36 +126,20 @@ function MirrorItem({ ev, pendingToolId }: { ev: MirrorEvent; pendingToolId?: nu
           </ul>}
           {ev.omitted > 0 && <p>{t('panel.reportOmitted', { n: ev.omitted })}</p>}
         </details>
-        {awaitingSubmission && <div>
+        {pendingSubmissionId && <div>
           <p>{t('panel.pendingSubmission')}</p>
-          <button type="button" className="send-btn" data-action="verify-submission"
-            disabled={verifying} aria-busy={verifying}
-            onClick={() => {
-              if (verifying) return
-              setVerifying(true)
-              setSubmissionReviewError(false)
-              void window.cobrowse.agentVerifySubmission(ev.partID, pendingSubmissionId!)
-                .then(ok => setSubmissionReviewError(!ok)).catch(() => setSubmissionReviewError(true))
-                .finally(() => setVerifying(false))
-            }}>{t('panel.verifySubmission')}</button>
+          <button type="button" className="send-btn" data-action="verify-submission" onClick={() => {
+            setSubmissionReviewError(false)
+            void window.cobrowse.agentVerifySubmission(ev.partID, pendingSubmissionId)
+              .then(ok => setSubmissionReviewError(!ok)).catch(() => setSubmissionReviewError(true))
+          }}>{t('panel.verifySubmission')}</button>
           {submissionReviewError && <small role="alert">{t('panel.submissionReviewFailed')}</small>}
         </div>}
         {ev.submissionReviewed && <small>{t('panel.submissionReviewed')}</small>}
-        {ev.state === 'proposed' && <>
-          {awaitingSubmission && <small className="agent-task-report__blocked" role="status">
-            {t('panel.confirmBlockedBySubmission')}
-          </small>}
-          <button type="button" className="send-btn" data-action="confirm-task-done"
-            disabled={confirming} aria-busy={confirming}
-            onClick={() => {
-              if (confirming) return
-              setConfirming(true)
-              setReportError(false)
-              void window.cobrowse.agentConfirmReport(ev.partID)
-                .then(ok => setReportError(!ok)).catch(() => setReportError(true))
-                .finally(() => setConfirming(false))
-            }}>{t('panel.confirmTaskDone')}</button>
-        </>}
+        {ev.state === 'proposed' && <button type="button" className="send-btn" data-action="confirm-task-done" onClick={() => {
+          setReportError(false)
+          void window.cobrowse.agentConfirmReport(ev.partID).then(ok => setReportError(!ok)).catch(() => setReportError(true))
+        }}>{t('panel.confirmTaskDone')}</button>}
         {reportError && <small role="alert">{t('panel.confirmTaskFailed')}</small>}
       </article>
     )
@@ -231,6 +207,7 @@ export function SidePanel({
   externalTool,
   onExternalToolChange,
   confirms,
+  permissionKeys,
   aiPaused,
   onConfirmRespond,
   onAgentSessionDeleted,
@@ -253,9 +230,12 @@ export function SidePanel({
   const [tools, setTools] = useState<AgentToolInfo[]>([])
   const [externalErr, setExternalErr] = useState('')
   const [externalPending, setExternalPending] = useState(false)
-  const [externalOpened, setExternalOpened] = useState<{ id: string; title: string } | null>(null)
+  const [externalOpened, setExternalOpened] = useState<{ id: string; title: string; interrupted?: boolean } | null>(null)
   const [creatingSession, setCreatingSession] = useState(false)
-  const [agentChildren, setAgentChildren] = useState(0)
+  const [runningTools, setRunningTools] = useState<string[]>([])
+  const [stopping, setStopping] = useState(false)
+  const [pendingTool, setPendingTool] = useState('')
+  const runningTool = runningTools[0] || (externalPending ? pendingTool : '')
   const [addOpen, setAddOpen] = useState(false)
   const [addName, setAddName] = useState('')
   const [addDir, setAddDir] = useState('')
@@ -403,8 +383,10 @@ export function SidePanel({
   }, [draft])
 
   useEffect(() => {
-    const off = window.cobrowse.onAgentsChildren((n) => setAgentChildren(n))
-    return off
+    let current = true
+    const off = window.cobrowse.onAgentsChildren((_count, tools) => { current = false; setRunningTools(tools) })
+    void window.cobrowse.agentsChildren().then(tools => { if (current) setRunningTools(tools) })
+    return () => { current = false; off() }
   }, [])
   const [agentReady, setAgentReady] = useState(false)
   const [agentError, setAgentError] = useState('')
@@ -617,35 +599,23 @@ export function SidePanel({
   const extCanReply = extKind === 'codex' || extKind === 'claude' || extKind === 'deepseek-harness'
   const extReplyReady = extCanReply && !!externalOpened
 
-  const send = (): void => {
+  const interrupted = mode === 'external' && extReplyReady && externalOpened?.interrupted
+  const send = (resume = false): void => {
     const text = draft.trim()
-    if (!text) return
+    if (!text && !resume) return
     if (mode === 'external') {
-      if (extReplyReady) {
-        if (externalPending) return
-        setExternalErr('')
-        setExternalPending(true)
-        void window.cobrowse.agentsSessionSend(externalTool, text).then((r) => {
-          setExternalPending(false)
-          if (!r.ok) {
-            setExternalErr(r.error ?? t('panel.sendFailed'))
-            return
-          }
-          clearDraftIfUnchanged(text)
-        })
-        return
-      }
-      if (!externalCanStart || externalPending) return
+      if (externalPending || runningTools.length || aiPaused || (!extReplyReady && !externalCanStart)) return
+      if (resume && !interrupted) return
+      setPendingTool(externalTool)
       setExternalErr('')
       setExternalPending(true)
-      void window.cobrowse.agentsStartSession(externalTool, text).then((r) => {
-        setExternalPending(false)
-        if (!r.ok) {
-          setExternalErr(r.error ?? t('panel.startFailed'))
-          return
-        }
-        clearDraftIfUnchanged(text)
-      })
+      const request = extReplyReady
+        ? window.cobrowse.agentsSessionSend(externalTool, text, externalOpened?.id, resume)
+        : window.cobrowse.agentsStartSession(externalTool, text)
+      void request.then(r => {
+        if (!r.ok) setExternalErr(r.error ?? t('panel.sendFailed'))
+        else clearDraftIfUnchanged(text)
+      }).catch(() => setExternalErr(t('panel.sendFailed'))).finally(() => setExternalPending(false))
       return
     }
     if (isAgent) {
@@ -789,6 +759,7 @@ export function SidePanel({
   // same tool runs concurrently the older cards keep their own state.
   const pendingConfirmTool = confirms.find((c) => c.state === 'pending')?.tool
   /** 已处理的确认（允许/拒绝/超时）：收进折叠汇总，不再一条条占着对话区。 */
+  const pendingConfirms = confirms.filter(c => c.state === 'pending')
   const resolvedConfirms = confirms.filter((c) => c.state !== 'pending')
   let pendingToolId: number | null = null
   if (pendingConfirmTool) {
@@ -801,6 +772,16 @@ export function SidePanel({
     }
   }
 
+  const activeTask = tasks.find(task => task.running && !task.backgroundSessionId)
+  const stopExternal = async (): Promise<void> => {
+    setStopping(true)
+    try {
+      if (!runningTool) return
+      const result = await window.cobrowse.agentsStop(runningTool)
+      if (!result.ok) setExternalErr(t('panel.stopFailed'))
+    } catch (e) { setExternalErr((e as Error).message) }
+    finally { setStopping(false) }
+  }
   const selectedTool = mode === 'external' ? tools.find(tool => tool.id === externalTool) : undefined
   const permissionProfile = isAgent ? 'builtin' : externalBrowserPermissionProfile(selectedTool?.kind)
 
@@ -904,6 +885,7 @@ export function SidePanel({
         <ExternalToolPanel
           toolId={externalTool}
           tool={selectedTool ?? null}
+          refreshTools={refreshTools}
           onCollapse={onCollapse}
           onExport={() => void exportTranscript()}
           onOpenedChange={setExternalOpened}
@@ -1099,10 +1081,9 @@ export function SidePanel({
           把正文挤没了。待处理的照常弹卡片；已处理的收进一个默认折叠的汇总，
           需要时展开仍可逐条查看。
         */}
-        {confirms
-          .filter((c) => c.state === 'pending')
-          .map((c) => (
-            <PermissionCard key={c.id} req={c} onRespond={onConfirmRespond} />
+        {pendingConfirms.map((c) => (
+            <PermissionCard key={c.id} req={c} onRespond={onConfirmRespond}
+              shortcuts={permissionKeys} requireFocus={pendingConfirms.length > 1} />
           ))}
         {resolvedConfirms.length > 0 && (
           <details className="perm-log">
@@ -1204,8 +1185,13 @@ export function SidePanel({
         </div>
       )}
 
-      {isAgent && (
-        <RunMood busy={agentSessionState === 'busy' && !aiPaused && confirms.length === 0} />
+      {isAgent && agentSessionState === 'busy' && (
+        <div className="composer-progress" role="status">
+          <span className="composer-progress__bar" />
+          <span className="composer-progress__label">
+            {t('panel.generating')} · {t('panel.generatingHint')}
+          </span>
+        </div>
       )}
 
 
@@ -1241,6 +1227,12 @@ export function SidePanel({
                 </small>}
                 {task.revisionStatus === 'needs-detail' && <small>{t('panel.taskNeedsDetail')}</small>}
               </div>
+              {!task.handoff && !aiPaused && task !== activeTask && (
+                <button type="button" className={task.running ? 'send-btn stop' : 'send-btn'}
+                  onClick={() => void window.cobrowse.agentPauseTask(task.id, !task.paused, task.backgroundSessionId)}>
+                  {t(task.paused ? 'panel.resumeTask' : task.running ? 'panel.stopCurrent' : 'panel.pauseTask')}
+                </button>
+              )}
               {task.handoff && (
                 <button type="button" className="send-btn" onClick={() => {
                   if (task.handoff) void window.cobrowse.tabAction({ type: 'switchTab', tabId: task.handoff.tabId })
@@ -1274,7 +1266,11 @@ export function SidePanel({
         </label>
         {revisionReplies[taskKey(revisionTask)] && <p role="status">{revisionReplies[taskKey(revisionTask)]}</p>}
       </div>}
-      {isAgent && !aiPaused && <ApprovalBar />}
+      {interrupted && !runningTool && <div className="external-hint" role="status">
+        {t(aiPaused ? 'panel.externalPaused' : 'panel.externalHeld')}
+        <button className="model-sync" type="button" data-resume-external disabled={aiPaused}
+          onClick={() => send(true)}>{t('panel.resumeExternal')}</button>
+      </div>}
       <div className="composer">
         <textarea
           ref={composerRef}
@@ -1304,18 +1300,30 @@ export function SidePanel({
             send()
           }}
         />
-        {isAgent && !aiPaused && !revisionTask && agentSessionState === 'busy' ? (
-          <button className="send-btn" disabled={!draft.trim()} onClick={send}>{t('panel.queueFollowup')}</button>
-        ) : mode === 'external' && (externalPending || agentChildren > 0) ? (
-          <span role="status">{t(externalPending && !extReplyReady ? 'panel.starting' : 'panel.externalRunning')}</span>
+        {isAgent && !aiPaused && !revisionTask && activeTask ? (
+          <>
+            {draft.trim() && <button className="send-btn" onClick={() => send()}>{t('panel.queueFollowup')}</button>}
+            <button type="button" className="send-btn stop" data-stop-current
+              onClick={() => void window.cobrowse.agentPauseTask(activeTask.id, true)}>
+              {t('panel.stopCurrent')}
+            </button>
+          </>
+        ) : mode === 'external' && runningTool ? (
+          <button type="button" className="send-btn stop" data-stop-current data-running-tool={runningTool} disabled={stopping}
+            title={t(externalPending && !extReplyReady ? 'panel.starting' : 'panel.externalRunning')}
+            onClick={() => void stopExternal()}>{runningTool === externalTool ? t('panel.stopCurrent') :
+              t('panel.stopOther', { name: tools.find(tool => tool.id === runningTool)?.name || runningTool })}</button>
+        ) : mode === 'opencode' && busy && !aiPaused ? (
+          <button type="button" className="send-btn stop" title={t('panel.emergencyStopTitle')}
+            onClick={() => window.cobrowse.emergencyTakeover()}>{t('panel.stopAll')}</button>
         ) : (
           <button
             className="send-btn"
-            onClick={send}
+            onClick={() => send()}
             disabled={
               !draft.trim() ||
               (isAgent && (!agentConfigured || revisionSending || (aiPaused && !revisionTask))) ||
-              (mode === 'external' && (externalPending || (!extReplyReady && !externalCanStart)))
+              (mode === 'external' && (aiPaused || externalPending || runningTools.length > 0 || (!extReplyReady && !externalCanStart)))
             }
           >
             {t('panel.send')}

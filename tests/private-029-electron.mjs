@@ -94,6 +94,17 @@ async function handleMessage(message) {
         return true
       }
       if (command === 'fixture-has-focus') return Boolean(BrowserWindow.getFocusedWindow())
+      if (command === 'permission-key') {
+        const main = BrowserWindow.getAllWindows().find(window => !window.getParentWindow())
+        main.focus()
+        const target = url ? findPage(url) : main.webContents
+        target.focus()
+        const modifiers = ['control', 'shift']
+        if (script.repeat) modifiers.push('isAutoRepeat')
+        target.sendInputEvent({ type: 'keyDown', keyCode: script.key, modifiers })
+        target.sendInputEvent({ type: 'keyUp', keyCode: script.key, modifiers })
+        return true
+      }
       if (command === 'browser-mouse') {
         const main = BrowserWindow.getAllWindows().find(window => !window.getParentWindow())
         if (script.type === 'mouseDown') main.webContents.focus()

@@ -19,6 +19,7 @@ vi.mock('electron', () => ({
   }
 }))
 
+import { isAgentDownloadSource, markAgentDownloadSource, navigateAsHuman } from '../src/main/agent-downloads'
 import { TabManager } from '../src/main/tabs'
 import { BrowserDataStore } from '../src/main/browser-data'
 
@@ -32,6 +33,19 @@ afterEach(() => {
 })
 
 describe('browser collaboration 0.2.9', () => {
+  it('returns download control to the human only after a successful navigation with no newer AI action', async () => {
+    const contents = { loadURL: vi.fn(async (_url: string) => {}) }
+    markAgentDownloadSource(contents)
+    contents.loadURL.mockRejectedValueOnce(new Error('aborted'))
+    await expect(navigateAsHuman(contents, 'https://example.test/')).rejects.toThrow('aborted')
+    expect(isAgentDownloadSource(contents)).toBe(true)
+    const loading = navigateAsHuman(contents, 'https://example.test/new')
+    markAgentDownloadSource(contents)
+    await loading
+    expect(isAgentDownloadSource(contents)).toBe(true)
+    await navigateAsHuman(contents, 'https://example.test/manual')
+    expect(isAgentDownloadSource(contents)).toBe(false)
+  })
   it('restores tab order and the human selection from a flushed browser session', async () => {
     const { BrowserSessionStore } = await import('../src/main/browser-session')
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'duplex-session-029-'))
@@ -49,6 +63,15 @@ describe('browser collaboration 0.2.9', () => {
     })
   })
 
+  it('protects delayed downloads from new AI tabs without flagging separate human tabs', () => {
+    const win = Object.assign(new EventEmitter(), { contentView: { addChildView() {}, removeChildView() {} } })
+    const manager = new TabManager(win as never, null, () => {}, () => {}, () => {}, () => {})
+    managers.push(manager)
+    const ai = manager.createTab('https://ai.example', { agentDownloadSource: true })
+    const human = manager.createTab('https://human.example')
+    expect(isAgentDownloadSource(ai.view.webContents)).toBe(true)
+    expect(isAgentDownloadSource(human.view.webContents)).toBe(false)
+  })
   it('keeps the human tab visible while a background tab receives current page bounds', () => {
     const win = Object.assign(new EventEmitter(), { contentView: { addChildView() {}, removeChildView() {} } })
     const manager = new TabManager(win as never, null, () => {}, () => {}, () => {}, () => {})

@@ -243,6 +243,7 @@ export interface CollaborationState {
 }
 
 export interface ExternalSessionState {
+  interrupted?: boolean
   toolId: string
   sessionId: string
   title: string
@@ -290,4 +291,14 @@ export interface AgentTask {
   handoffBlocked?: 'changed' | 'closed'
   revisionStatus?: 'confirming' | 'needs-detail' | 'ready'
   stoppedAt?: { tool?: string; resultUnverified: boolean }
+}
+
+export interface CodexCliStatus {
+  file: string
+  manual: boolean
+  version: string
+  login: boolean | null
+  model: string
+  listed: boolean
+  test?: string
 }

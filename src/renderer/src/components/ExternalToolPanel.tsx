@@ -45,6 +45,7 @@ export function ExternalToolPanel({
   tool,
   onCollapse,
   onToolRemoved,
+  refreshTools,
   onExport,
   onOpenedChange
 }: {
@@ -52,8 +53,9 @@ export function ExternalToolPanel({
   tool: AgentToolInfo | null
   onCollapse: () => void
   onToolRemoved: () => void
+  refreshTools: () => Promise<void>
   onExport: () => void
-  onOpenedChange?: (opened: { id: string; title: string } | null) => void
+  onOpenedChange?: (opened: { id: string; title: string; interrupted?: boolean } | null) => void
 }): React.JSX.Element {
   const { t } = useI18n()
   const [sessions, setSessions] = useState<SessionInfo[]>([])
@@ -96,7 +98,7 @@ export function ExternalToolPanel({
     let received = false
     const applyState = (state: ExternalSessionState | null): void => {
       if (!live) return
-      const info = state?.toolId === toolId ? { id: state.sessionId, title: state.title } : null
+      const info = state?.toolId === toolId ? { id: state.sessionId, title: state.title, interrupted: state.interrupted } : null
       setOpened(info)
       onOpenedChange?.(info)
       if (info) { setNewHint(false); setWatchError(false) }
@@ -144,9 +146,28 @@ export function ExternalToolPanel({
     setWatchError(false)
   }
 
+  const [cliOpen, setCliOpen] = useState(false)
+  const [checking, setChecking] = useState(false)
+  const [cli, setCli] = useState<import('../../../shared/protocol').CodexCliStatus | null>(null)
+  const [cliError, setCliError] = useState('')
+  const checkCli = async (action: 'check' | 'pick' | 'auto' | 'test'): Promise<void> => {
+    setChecking(true)
+    setCliError('')
+    try {
+      const result = await window.cobrowse.codexCli(action)
+      if (result) {
+        setCli(result)
+        await refreshTools()
+      }
+    } catch (e) {
+      setCliError((e as Error).message)
+    } finally { setChecking(false) }
+  }
+
   const modelCapable = tool?.kind === 'codex' || tool?.kind === 'claude'
 
   useEffect(() => {
+    setCliOpen(false)
     setModels([])
     setModel('')
     setCustomMode(false)
@@ -168,6 +189,7 @@ export function ExternalToolPanel({
       return
     }
     setModel(value)
+    if (cliOpen && toolId === 'codex') void checkCli('check')
     setModelMsg(
       value ? t('ext.modelSelected', { name: value }) : t('ext.modelDefault')
     )
@@ -230,6 +252,10 @@ export function ExternalToolPanel({
         <span className="panel-status">
           {tool ? `${tool.name}${available ? '' : t('panel.notDetected')}` : t('ext.notSelectedTool')}
         </span>
+        {tool?.kind === 'codex' && <button className="session-btn" aria-expanded={cliOpen}
+          onClick={() => { setCliOpen(!cliOpen); if (!cliOpen && !checking) void checkCli('check') }}>
+          {t('ext.cliCheck')}
+        </button>}
         <button type="button" className="session-btn panel-export" data-panel-toggle="export-transcript"
           title={t('panel.exportTranscript')} aria-label={t('panel.exportTranscript')} disabled={!opened}
           onClick={onExport}>↓ MD</button>
@@ -289,6 +315,7 @@ export function ExternalToolPanel({
             <>
               <select
                 className="model-select"
+                disabled={checking}
                 value={model}
                 onChange={(e) => {
                   const v = e.target.value
@@ -320,6 +347,25 @@ export function ExternalToolPanel({
               </button>
             </>
           )}
+        </div>
+      )}
+      {tool?.kind === 'codex' && cliOpen && (
+        <div className="external-hint codex-cli" aria-live="polite">
+          {checking ? t('ext.cliTesting') : cli && <>
+            <strong>{t(cli.manual ? 'ext.cliManual' : 'ext.cliAuto')} · {cli.version || t('ext.noCodex')}</strong>
+            <div>{cli.file}</div>
+            {cli.version && <div>{t(cli.login === null ? 'ext.cliUnknown' : cli.login ? 'ext.cliLogged' : 'ext.cliOut')}
+              {' · '}{cli.model || t('ext.defaultCli')} {cli.model && t(cli.listed ? 'ext.cliListed' : 'ext.cliUnlisted')}</div>}
+            {cli.test !== undefined && <div className={cli.test ? 'agent-error' : ''}>{cli.test || t('ext.cliSuccess')}</div>}
+          </>}
+          {cliError && <div className="agent-error">{cliError}</div>}
+          <div className="codex-cli-actions">
+            {(['pick', 'auto', 'check', 'test'] as const).map(action =>
+              <button key={action} className="model-sync" disabled={checking || (action === 'test' && !cli?.version)}
+                onClick={() => void checkCli(action)}>
+                {t(({ pick: 'ext.cliPick', auto: 'ext.cliAuto', check: 'ext.cliRetry', test: 'ext.cliTest' } as const)[action])}
+              </button>)}
+          </div>
         </div>
       )}
       {modelMsg && <div className="external-hint">{modelMsg}</div>}

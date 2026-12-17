@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_SHORTCUTS,
   SHORTCUT_DEFS,
+  activeShortcuts,
   bindingConflicts,
   effectiveShortcuts,
   sameShortcut,
@@ -12,7 +13,7 @@ import { normalizeBinding } from '../src/shared/hotkeys'
 
 describe('SHORTCUT_DEFS / DEFAULT_SHORTCUTS', () => {
   it('covers every action with a Chinese label and a canonical default', () => {
-    expect(SHORTCUT_DEFS.length).toBe(17)
+    expect(SHORTCUT_DEFS.length).toBe(20)
     const ids = SHORTCUT_DEFS.map((d) => d.id)
     expect(new Set(ids).size).toBe(ids.length)
     for (const def of SHORTCUT_DEFS) {
@@ -21,6 +22,24 @@ describe('SHORTCUT_DEFS / DEFAULT_SHORTCUTS', () => {
       expect(binding).toBeTruthy()
       expect(normalizeBinding(binding)).toBe(binding)
     }
+  })
+
+  it('binds separate approval decisions and rejects accidental or conflicting keys', () => {
+    expect(DEFAULT_SHORTCUTS.allowOnce).toBe('Ctrl+Shift+Y')
+    expect(DEFAULT_SHORTCUTS.allowRoundRead).toBe('Ctrl+Shift+U')
+    expect(DEFAULT_SHORTCUTS.denyRequest).toBe('Ctrl+Shift+X')
+    for (const allowOnce of ['Escape', 'Shift+Y', 'Ctrl+P', 'Ctrl+Shift+I', 'Ctrl+Shift+X']) {
+      expect(validateShortcuts({ ...DEFAULT_SHORTCUTS, allowOnce }).ok).toBe(false)
+    }
+    expect(validateShortcuts({ ...DEFAULT_SHORTCUTS, allowOnce: 'Ctrl+Shift+K' }, { emergencyKeys: ['Ctrl+Shift+K'] }).ok).toBe(false)
+  })
+
+  it('preserves pre-existing browser and emergency shortcuts on upgrade', () => {
+    const map = activeShortcuts({ find: 'Ctrl+Shift+Y' }, ['Ctrl+Shift+X'], 'win32')
+    expect(map.find).toBe('Ctrl+Shift+Y')
+    expect(map.allowOnce).toBe('')
+    expect(map.denyRequest).toBe('')
+    expect(map.allowRoundRead).toBe('Ctrl+Shift+U')
   })
 
   it('maps the previous hardcoded behaviour', () => {

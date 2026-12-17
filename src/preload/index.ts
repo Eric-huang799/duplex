@@ -182,8 +182,8 @@ const api = {
     ipcRenderer.on('downloads:update', listener)
     return () => ipcRenderer.removeListener('downloads:update', listener)
   },
-  onBrowserShortcut: (cb: (action: string) => void): (() => void) => {
-    const listener = (_e: unknown, action: string): void => cb(action)
+  onBrowserShortcut: (cb: (action: string, requestId?: number) => void): (() => void) => {
+    const listener = (_e: unknown, action: string, requestId?: number): void => cb(action, requestId)
     ipcRenderer.on('browser:shortcut', listener)
     return () => ipcRenderer.removeListener('browser:shortcut', listener)
   },
@@ -501,11 +501,14 @@ const api = {
       title?: string
       error?: string
     }>,
-  agentsSessionSend: (toolId: string, message: string) =>
-    ipcRenderer.invoke('agents:session-send', toolId, message) as Promise<{
+  checkBrowserBridge: () => ipcRenderer.invoke('agents:check-bridge'),
+  agentsSessionSend: (toolId: string, message: string, sessionId?: string, resume?: boolean) =>
+    ipcRenderer.invoke('agents:session-send', toolId, message, sessionId, resume) as Promise<{
       ok: boolean
       error?: string
     }>,
+  codexCli: (action: 'check' | 'pick' | 'auto' | 'test') =>
+    ipcRenderer.invoke('agents:codex-cli', action) as Promise<import('../shared/protocol').CodexCliStatus | null>,
   agentsModels: (toolId: string) =>
     ipcRenderer.invoke('agents:models', toolId) as Promise<{
       current: string
@@ -592,8 +595,9 @@ const api = {
     ipcRenderer.on('agent:confirm-cancel', listener)
     return () => ipcRenderer.removeListener('agent:confirm-cancel', listener)
   },
-  onAgentsChildren: (cb: (count: number) => void): (() => void) => {
-    const listener = (_e: unknown, n: number): void => cb(Number(n) || 0)
+  agentsChildren: (): Promise<string[]> => ipcRenderer.invoke('agents:children-get'),
+  onAgentsChildren: (cb: (count: number, tools: string[]) => void): (() => void) => {
+    const listener = (_e: unknown, n: number, tools: string[]): void => cb(Number(n) || 0, tools)
     ipcRenderer.on('agents:children', listener)
     return () => ipcRenderer.removeListener('agents:children', listener)
   },

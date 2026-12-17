@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import { displayParts } from '../../../shared/hotkeys'
+import type { PermissionShortcut } from '../../../shared/shortcuts'
 import { useI18n } from '../i18n'
 import type { I18nKey } from '../../../shared/i18n'
 
@@ -74,12 +76,19 @@ function firstLine(text: string): string {
 
 export function PermissionCard({
   req,
+  shortcuts,
+  requireFocus,
   onRespond
 }: {
   req: PermissionRequest
+  shortcuts?: Record<string, string>
+  requireFocus?: boolean
   onRespond: (id: number, ok: boolean, roundRead?: boolean) => void
 }): React.JSX.Element {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
+  const [focused, setFocused] = useState(false)
+  const hint = (action: PermissionShortcut) => (!requireFocus || focused) && shortcuts?.[action] &&
+    <kbd>{displayParts(shortcuts[action], window.cobrowse.getPlatform(), lang).join('+')}</kbd>
   const ref = useRef<HTMLDivElement>(null)
   const [cmdExpanded, setCmdExpanded] = useState(false)
   const [showPreview, setShowPreview] = useState(false)
@@ -117,7 +126,9 @@ export function PermissionCard({
 
   return (
     <div
-      className="permission-card pending"
+      className="permission-card pending" data-request-id={req.id}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
       role="group"
       aria-label={t('permission.aria', { title: pendingTitle(t, req.tool, req.kind) })}
       tabIndex={0}
@@ -126,7 +137,7 @@ export function PermissionCard({
         if (e.key === 'Escape') {
           e.preventDefault()
           e.stopPropagation()
-          onRespond(req.id, false)
+          if (!e.repeat) onRespond(req.id, false)
         }
       }}
     >
@@ -163,25 +174,26 @@ export function PermissionCard({
       {req.cwd && <div className="permission-cwd">{t('permission.cwd', { cwd: req.cwd })}</div>}
       <div className="permission-actions">
         <span className="permission-hint">
+          {requireFocus && !focused && <>{t('permission.focusHint')} · </>}
           {remaining != null
             ? t('permission.autoReject', { n: remaining })
             : t('permission.escReject')}
         </span>
-        <button type="button" className="permission-btn" onClick={() => onRespond(req.id, false)}>
-          {t('permission.deny')}
+        <button type="button" className="permission-btn" data-permission-action="denyRequest" onClick={() => onRespond(req.id, false)}>
+          {t('permission.deny')}{hint('denyRequest')}
         </button>
         {req.allowRoundRead && (
-          <button type="button" className="permission-btn permission-round-read"
+          <button type="button" className="permission-btn permission-round-read" data-permission-action="allowRoundRead"
             title={t('permission.browserRoundReadScope')} onClick={() => onRespond(req.id, true, true)}>
-            {t('permission.browserRoundRead')}
+            {t('permission.browserRoundRead')}{hint('allowRoundRead')}
           </button>
         )}
         <button
           type="button"
-          className="permission-btn primary"
+          className="permission-btn primary" data-permission-action="allowOnce"
           onClick={() => onRespond(req.id, true)}
         >
-          {t(req.allowRoundRead ? 'permission.browserAllowOnce' : 'permission.allow')}
+          {t(req.allowRoundRead ? 'permission.browserAllowOnce' : 'permission.allow')}{hint('allowOnce')}
         </button>
       </div>
     </div>

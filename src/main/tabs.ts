@@ -1,8 +1,9 @@
 import { BrowserWindow, WebContentsView, type Session } from 'electron'
 import type { ContentBounds, LoadErrorInfo, SettingsSection, TabInfo } from '../shared/protocol'
 import { matchesBinding } from '../shared/hotkeys'
-import { BROWSER_MENU_KEYS, DEFAULT_SHORTCUTS, type ShortcutAction } from '../shared/shortcuts'
+import { isPermissionShortcut, type PermissionShortcut, BROWSER_MENU_KEYS, DEFAULT_SHORTCUTS, type ShortcutAction } from '../shared/shortcuts'
 import { isAllowedNavigationUrl } from '../shared/url'
+import { markAgentDownloadSource, isAgentDownloadSource } from './agent-downloads'
 import { TabDevTools } from './tab-devtools'
 
 export interface ConsoleEntry {
@@ -86,7 +87,8 @@ export class TabManager {
     /** 页面内的浏览器快捷键（打印 / 另存 PDF / 开发者工具），由主进程实现。 */
     private onPageShortcut?: (tab: Tab, action: 'print' | 'savePdf' | 'devtools') => void,
     /** 隐身标签的独立内存分区交给主进程挂权限策略（规则不落盘）。 */
-    private onEphemeralSession?: (ses: Session) => void
+    private onEphemeralSession?: (ses: Session) => void,
+    private onPermissionKey?: (action: PermissionShortcut, repeat: boolean) => boolean
   ) {
     this.devTools = new TabDevTools(win, () => this.activateView(), () => this.onShortcut('menu:devtools-failed'))
     // Chromium can leave a WebContentsView "hidden" (suspended rendering,
@@ -132,7 +134,7 @@ export class TabManager {
     }
   }
 
-  createTab(url?: string, options: { background?: boolean; incognito?: boolean; settings?: Tab['settings'] } = {}): Tab {
+  createTab(url?: string, options: { background?: boolean; incognito?: boolean; agentDownloadSource?: boolean; settings?: Tab['settings'] } = {}): Tab {
     const incognito = options.incognito === true
     const view = new WebContentsView({
       webPreferences: {
@@ -162,11 +164,12 @@ export class TabManager {
     this.win.contentView.addChildView(view)
     view.setBounds(this.bounds)
     view.setVisible(false)
+    if (options.agentDownloadSource) markAgentDownloadSource(view.webContents)
     if (incognito) this.onEphemeralSession?.(view.webContents.session)
     this.wireEvents(tab)
 
     view.webContents.setWindowOpenHandler(({ url: openUrl }) => {
-      if (openUrl && /^https?:/i.test(openUrl)) this.createTab(openUrl, { incognito })
+      if (openUrl && /^https?:/i.test(openUrl)) this.createTab(openUrl, { incognito, agentDownloadSource: isAgentDownloadSource(view.webContents) })
       return { action: 'deny' }
     })
 
@@ -335,6 +338,9 @@ export class TabManager {
         if (this.dispatchMenuShortcut(keys)) event.preventDefault()
         return
       }
+      // Handle approvals in the UI capture listener so the shortcut recorder
+      // can also receive these combinations.
+      if (isPermissionShortcut(action)) return
       event.preventDefault()
       const active = this.activeId != null ? (this.tabs.get(this.activeId) ?? null) : null
       this.dispatchShortcut(action, active)
@@ -428,6 +434,11 @@ export class TabManager {
       const action = this.matchShortcutAction(keys)
       if (!action) {
         if (this.dispatchMenuShortcut(keys)) event.preventDefault()
+        return
+      }
+      if (isPermissionShortcut(action)) {
+        if (tab.id === this.activeId && wc.isFocused() && !input.isComposing &&
+            this.onPermissionKey?.(action, input.isAutoRepeat)) event.preventDefault()
         return
       }
       event.preventDefault()

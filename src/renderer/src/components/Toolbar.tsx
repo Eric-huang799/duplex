@@ -798,7 +798,7 @@ export function Toolbar({ active, onAction, onStopKeysChanged, bookmarked = fals
         >
           <div className="confirm-box stopkey-box">
             <div className="confirm-title">{t('shortcuts.title')}</div>
-            <div className="stopkey-hint">{t('shortcuts.hint')}</div>
+            <div className="stopkey-hint">{t('shortcuts.hint')} {t('shortcuts.permissionHint')}</div>
             <div
               style={{
                 maxHeight: '46vh',
@@ -815,7 +815,7 @@ export function Toolbar({ active, onAction, onStopKeysChanged, bookmarked = fals
                   value === (shortcutDefaults[def.id] ?? DEFAULT_SHORTCUTS[def.id])
                 return (
                   <div
-                    key={def.id}
+                    key={def.id} data-shortcut={def.id}
                     style={{
                       display: 'flex',
                       alignItems: 'center',
@@ -824,9 +824,9 @@ export function Toolbar({ active, onAction, onStopKeysChanged, bookmarked = fals
                       borderBottom: '1px solid var(--line-soft)'
                     }}
                   >
-                    <span style={{ flex: '0 0 118px', fontSize: 12.5 }}>{t(`shortcut.${def.id}` as I18nKey)}</span>
+                    <span style={{ flex: '0 0 128px', fontSize: 12.5 }}>{t(`shortcut.${def.id}` as I18nKey)}</span>
                     <span className="stopkey-chip" style={{ flex: '1 1 auto', minWidth: 0 }}>
-                      {displayParts(value, platform, lang).map((p, i) => (
+                      {!value ? t('shortcuts.keyConflict') : displayParts(value, platform, lang).map((p, i) => (
                         <span className="stopkey-capwrap" key={i}>
                           {i > 0 && <span className="stopkey-plus">+</span>}
                           <kbd>{p}</kbd>

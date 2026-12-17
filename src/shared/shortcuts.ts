@@ -12,7 +12,15 @@ import {
 } from './hotkeys'
 import { translate, type Lang } from './i18n'
 
+export const PERMISSION_SHORTCUTS = ['allowOnce', 'allowRoundRead', 'denyRequest'] as const
+export type PermissionShortcut = typeof PERMISSION_SHORTCUTS[number]
+
+export function isPermissionShortcut(action: string): action is PermissionShortcut {
+  return PERMISSION_SHORTCUTS.some(key => key === action)
+}
+
 export type ShortcutAction =
+  | PermissionShortcut
   | 'focusAddress'
   | 'newTab'
   | 'newTabIncognito'
@@ -38,6 +46,9 @@ export interface ShortcutDef {
 
 /** Every customizable action, in the order shown in the settings dialog. */
 export const SHORTCUT_DEFS: readonly ShortcutDef[] = [
+  { id: 'allowOnce', label: 'AI · 允许一次' },
+  { id: 'allowRoundRead', label: 'AI · 本轮允许读取' },
+  { id: 'denyRequest', label: 'AI · 拒绝请求' },
   { id: 'focusAddress', label: '聚焦地址栏' },
   { id: 'newTab', label: '新建标签页' },
   { id: 'newTabIncognito', label: '新建无痕标签页' },
@@ -58,6 +69,9 @@ export const SHORTCUT_DEFS: readonly ShortcutDef[] = [
 ]
 
 export const DEFAULT_SHORTCUTS: Record<ShortcutAction, string> = {
+  allowOnce: 'Ctrl+Shift+Y',
+  allowRoundRead: 'Ctrl+Shift+U',
+  denyRequest: 'Ctrl+Shift+X',
   focusAddress: 'Ctrl+L',
   newTab: 'Ctrl+T',
   newTabIncognito: 'Ctrl+Shift+N',
@@ -110,6 +124,25 @@ export function effectiveShortcuts(
     if (norm) out[action] = norm
   }
   return out
+}
+
+// Existing profiles may already use a new default for an emergency or
+// browser action. Never let an upgrade turn that key into an approval.
+export function activeShortcuts(
+  overrides: Record<string, string | null | undefined> | undefined,
+  emergencyKeys: readonly string[],
+  platform: string
+): Record<ShortcutAction, string> {
+  const result = effectiveShortcuts(overrides)
+  const active = { ...result }
+  for (const action of PERMISSION_SHORTCUTS) {
+    const binding = result[action]
+    if (!validateShortcuts({ [action]: binding }, { emergencyKeys, platform }).ok ||
+        bindingConflicts(binding, result, { ignoreAction: action, platform })) {
+      active[action] = ''
+    }
+  }
+  return active
 }
 
 /**
@@ -191,6 +224,13 @@ export function validateShortcuts(
       return {
         ok: false,
         error: translate(lang, 'shortcutErr.modifier', { label: labelOf(def) })
+      }
+    }
+    if (isPermissionShortcut(def.id)) {
+      const reserved = [...Object.values(BROWSER_MENU_KEYS), 'Ctrl+P', 'Ctrl+Shift+I', 'Ctrl+Shift+S']
+      if ((!parsed.ctrl && !parsed.alt && !parsed.meta && !/^F[1-9][0-9]?$/.test(parsed.key)) ||
+          parsed.key === 'Escape' || reserved.some(key => sameShortcut(key, combo, platform))) {
+        return { ok: false, error: translate(lang, 'shortcutErr.permission') }
       }
     }
     if (isReservedTabSwitch(parsed)) {

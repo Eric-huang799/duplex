@@ -37,6 +37,16 @@ export function browserInspectionExpression(script: unknown): string | undefined
   if (['document.title', 'document.URL', 'location.href', 'window.location.href', 'document.readyState'].includes(expression)) {
     return expression
   }
+  // Only reconstruct known reads. Never interpolate executable input.
+  if (/^(?:document\.(?:body|documentElement)\.(?:innerText|textContent)|document\.documentElement\.lang)$/.test(expression)) {
+    return expression + '?.slice(0, 20000) ?? null'
+  }
+  if (/^(?:window\.(?:innerWidth|innerHeight|scrollX|scrollY)|document\.(?:body|documentElement)\.(?:scrollWidth|scrollHeight))$/.test(expression)) return expression
+  const count = /^document\.querySelectorAll\(\s*("(?:[^"\\]|\\.)*")\s*\)\.length$/.exec(expression)
+  if (count) {
+    try { return 'document.querySelectorAll(' + JSON.stringify(JSON.parse(count[1])) + ').length' }
+    catch { return }
+  }
   const field = /^document\.querySelector\(\s*("(?:[^"\\]|\\.)*")\s*\)\?\.(textContent|innerText)$/.exec(expression)
   if (!field) return
   try {
@@ -55,6 +65,7 @@ export function automaticallyAllowsCodexTool(
   if (level === 'minimal') return false
   if (tool === 'get_console') return args.clear !== true || level === 'full' || level === 'dangerous'
   if (allowsCodexRoundRead(tool) || readTools.has(tool)) return true
-  if (level === 'dangerous' && tool === 'evaluate') return Boolean(browserInspectionExpression(args.script))
+  if (level === 'dangerous' && tool === 'evaluate') return typeof args.script === 'string' && !!args.script.trim()
+  if (level === 'full' && tool === 'evaluate') return Boolean(browserInspectionExpression(args.script))
   return (level === 'full' || level === 'dangerous') && standardActions.has(tool)
 }

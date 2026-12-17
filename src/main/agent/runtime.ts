@@ -197,7 +197,7 @@ const HANDOFF_RECORD_ACTIONS = new Set(['click', 'click_at', 'dblclick', 'type',
 
 function maySubmit(tool: string, args: Record<string, unknown>): boolean {
   return tool === 'type' ? args.submit === true
-    : ['click', 'click_at', 'dblclick', 'press', 'evaluate'].includes(tool)
+    : ['click', 'click_at', 'dblclick', 'press', 'evaluate', 'select_option', 'drag', 'upload'].includes(tool)
 }
 
 const OUTCOME_UNKNOWN = /超时|断(?:开|网)|timed out|timeout|connection (?:reset|closed)|socket hang up|failed to fetch|net::ERR_ABORTED/i
@@ -1013,6 +1013,8 @@ export class AgentRuntime {
       const MAX_STEPS = 60
       const extraRounds = Math.max(0, Math.min(5, Math.floor(this.getAutoContinueRounds?.() ?? 0)))
       let parseFailures = 0
+      let staleKey = ''
+      let staleCount = 0
       let reachedStepLimit = false
       let round = 0
       const visionEnabled = cfg.protocol === 'openai-responses' && cfg.imageInput === true
@@ -1137,7 +1139,7 @@ export class AgentRuntime {
                 (!task.handoffRecord.identity || !HANDOFF_RECORD_ACTIONS.has(name) || args.frame != null)) {
               resultText = '须在原业务记录上继续。当前无法核验此操作的目标，请用户核对原记录并处理这一步。'
               isErr = true
-            } else if (task.revision?.readOnly && !allowedRead(name)) {
+            } else if (task.revision?.readOnly && !readOnly) {
               resultText = '这项任务已设为只读。该操作已拦截。'
               isErr = true
             } else if (resumedWrite && !observation && !RESUME_DISCOVERY_TOOLS.has(name)) {
@@ -1320,6 +1322,15 @@ export class AgentRuntime {
             ...(!isErr && observationScope ? { observationScope } : {})
           }
           this.messages.push(toolMessage)
+          // Retrying a stale target verbatim cannot establish that it is safe
+          // to write. A different observation or target resets the streak.
+          const stale = isErr && /元素已被改动|请重新 snapshot|目标被遮挡|请重新观察页面/.test(resultText)
+          const key = stale ? JSON.stringify([call.function.name, args]) : ''
+          staleCount = !stale ? 0 : key === staleKey ? staleCount + 1 : 1
+          staleKey = key
+          if (staleCount >= 3) {
+            throw new ToolArgsAbortError('连续三次定位同一目标失败，已停止重复调用。请检查遮挡或页面变化，再让 AI 重新观察。')
+          }
           if (toolImage) nextImage = { message: toolMessage, image: toolImage }
           if (!isErr && call.function.name === 'request_human_step' && task.handoff &&
               this.setTaskPaused(task.id, true)) {
